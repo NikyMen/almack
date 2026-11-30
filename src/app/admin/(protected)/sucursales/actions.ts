@@ -1,8 +1,8 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { and, eq, inArray } from "drizzle-orm";
-import { db, cajas, cajaTurnos, sucursales } from "@/db";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { db, cajas, cajaPerfiles, cajaTurnos, sucursales } from "@/db";
 import { requireAdmin } from "@/lib/auth";
 
 export async function guardarPanelSucursal(datos: {
@@ -35,15 +35,16 @@ export async function guardarPanelSucursal(datos: {
       const actuales = await tx.select().from(cajas).where(eq(cajas.sucursalId, datos.id));
       const desactivar = actuales.filter(c => c.numero > datos.cantidadCajas && c.activa).map(c => c.id);
       if (desactivar.length) {
-        const [ocupada] = await tx.select({ id: cajaTurnos.id }).from(cajaTurnos).where(and(inArray(cajaTurnos.cajaId, desactivar), inArray(cajaTurnos.estado, ["abierta", "pendiente"])) ).limit(1);
-        if (ocupada) throw new Error("Cerrá y aprobá los turnos de las cajas que querés desactivar.");
+        const [ocupada] = await tx.select({ id: cajaTurnos.id }).from(cajaTurnos).where(and(inArray(cajaTurnos.cajaId, desactivar), eq(cajaTurnos.estado, "abierta"))).limit(1);
+        if (ocupada) throw new Error("Cerrá los turnos de las cajas que querés desactivar.");
       }
       await tx.update(sucursales).set({ nombre, direccion: datos.direccion.trim(), esDeposito: datos.esDeposito, esPuntoVenta: datos.esPuntoVenta, esMayorista: datos.esMayorista, depositoId: datos.depositoId }).where(eq(sucursales.id, datos.id));
+      const [perfil] = await tx.select({ id: cajaPerfiles.id }).from(cajaPerfiles).orderBy(desc(cajaPerfiles.porDefecto), asc(cajaPerfiles.id)).limit(1);
       for (let numero = 1; numero <= datos.cantidadCajas; numero++) {
         const existente = actuales.find(c => c.numero === numero);
         if (existente) {
           if (!existente.activa) await tx.update(cajas).set({ activa: true }).where(eq(cajas.id, existente.id));
-        } else await tx.insert(cajas).values({ sucursalId: datos.id, numero, activa: true });
+        } else await tx.insert(cajas).values({ sucursalId: datos.id, numero, activa: true, perfilId: perfil?.id ?? null });
       }
       if (desactivar.length) await tx.update(cajas).set({ activa: false }).where(inArray(cajas.id, desactivar));
     });

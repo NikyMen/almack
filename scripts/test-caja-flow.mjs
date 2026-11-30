@@ -2,12 +2,15 @@ import assert from 'node:assert/strict';
 if (!/^file:caja-test-[a-f0-9-]+\.db$/.test(process.env.TURSO_DATABASE_URL ?? "")) throw new Error("Usá pnpm test:caja: requiere una base temporal aislada.");
 
 
-const { db, client, sucursales, cajas, productos, stockSucursal, ventas, promociones, cajaSeguridad, cajaExtracciones, cajaSaldoMovimientos, cajaIntentos, cambiosPrecio, ventaItems } = await import('../src/db/index.ts');
+const { db, client, sucursales, cajas, productos, stockSucursal, ventas, promociones, cajaSeguridad, cajaExtracciones, cajaIntentos, cambiosPrecio, ventaItems, cajaPerfiles, cajaAlertas, cajaRendiciones, cajaTraspasos, cajaAccesos } = await import('../src/db/index.ts');
 const { cajaDDL } = await import('../src/db/caja-ddl.ts');
-const { abrirCaja, cerrarCaja, aprobarCierre, rectificarCierre, registrarMotivoCierre, registrarMotivoApertura, revisarApertura, anularCierre, iniciarTraspaso, recibirTraspaso, cancelarTraspaso, traspasoPendiente, ingresarCambioCerrada, cambiarArqueo, devolverVenta, moverEfectivo, venderEnCaja, resumenCaja, validarMonto, extraerEfectivo, saldoUltimoCierre, cajaAbierta } = await import('../src/lib/caja.ts');
+const { abrirCaja, cerrarCaja, rectificarCierre, rectificarApertura, registrarMotivoCierre, planApertura, procesarCajasVencidas, cajasConAcceso, tieneAccesoCaja, confirmarRendicion, marcarAlertaVista, iniciarTraspaso, recibirTraspaso, cancelarTraspaso, traspasoPendiente, ingresarCambioCerrada, cambiarArqueo, devolverVenta, moverEfectivo, venderEnCaja, resumenCaja, validarMonto, extraerEfectivo, saldoUltimoCierre, cajaAbierta } = await import('../src/lib/caja.ts');
 const { hashClaveAdministrador, verificarClaveAdministrador } = await import('../src/lib/clave-admin.ts');
+const { validarConfigCaja, franjaActual, vencimientoTurno, casoAplicable } = await import('../src/lib/caja-config.ts');
 const { randomUUID } = await import('node:crypto');
-const { eq } = await import('drizzle-orm');
+const { eq, and } = await import('drizzle-orm');
+const alertas = async (turnoId, tipo) => (await db.select().from(cajaAlertas).where(and(eq(cajaAlertas.turnoId, turnoId), eq(cajaAlertas.tipo, tipo)))).length;
+const ar = s => new Date(`${s}-03:00`);
 const extraer = async (turnoId, monto, clave = 'secreta123', usuario = 'ana', solicitudId = randomUUID(), sucursalId = 1, saldoRestante) => {
   const abierta = await cajaAbierta(sucursalId);
   const disponible = abierta ? (await resumenCaja(abierta)).esperado : (await saldoUltimoCierre(sucursalId))?.disponible ?? 0;
@@ -15,7 +18,9 @@ const extraer = async (turnoId, monto, clave = 'secreta123', usuario = 'ana', so
 };
 try {
   await client.executeMultiple(`CREATE TABLE sucursales(id INTEGER PRIMARY KEY, nombre TEXT NOT NULL, direccion TEXT DEFAULT '', telefono TEXT DEFAULT '', activo INTEGER DEFAULT 1, orden INTEGER DEFAULT 0, es_deposito INTEGER NOT NULL DEFAULT 0, es_punto_venta INTEGER NOT NULL DEFAULT 1, es_mayorista INTEGER NOT NULL DEFAULT 0, deposito_id INTEGER, creado_en INTEGER);
-CREATE TABLE cajas(id INTEGER PRIMARY KEY, sucursal_id INTEGER NOT NULL, numero INTEGER NOT NULL, activa INTEGER NOT NULL DEFAULT 1, UNIQUE(sucursal_id, numero));
+CREATE TABLE usuarios(id INTEGER PRIMARY KEY, nombre TEXT NOT NULL DEFAULT '', usuario TEXT NOT NULL DEFAULT '');
+INSERT INTO usuarios(id) VALUES (7),(8),(9),(20),(21);
+CREATE TABLE cajas(id INTEGER PRIMARY KEY, sucursal_id INTEGER NOT NULL, numero INTEGER NOT NULL, activa INTEGER NOT NULL DEFAULT 1, perfil_id INTEGER, UNIQUE(sucursal_id, numero));
 CREATE TABLE productos(id INTEGER PRIMARY KEY, sku TEXT, nombre TEXT, descripcion TEXT, categoria TEXT, precio_venta REAL, precio_compra REAL, stock REAL, unidad_medida TEXT NOT NULL DEFAULT 'unidad', activo INTEGER NOT NULL DEFAULT 1, stock_minimo INTEGER, imagen TEXT, publicado INTEGER, descripcion_web TEXT, creado_en INTEGER);
 CREATE TABLE stock_sucursal(id INTEGER PRIMARY KEY, producto_id INTEGER, sucursal_id INTEGER, cantidad INTEGER, UNIQUE(producto_id, sucursal_id));
 CREATE TABLE ventas(id INTEGER PRIMARY KEY, cliente_id INTEGER, sucursal_id INTEGER, caja_turno_id INTEGER, cajero TEXT, total REAL, estado TEXT, canal TEXT, medio_pago TEXT, efectivo_recibido REAL, vuelto REAL, efectivo_antes REAL, efectivo_despues REAL, referencia TEXT, facturada INTEGER, fecha INTEGER);
@@ -37,7 +42,8 @@ CREATE TABLE cambios_precio(id INTEGER PRIMARY KEY, venta_id INTEGER NOT NULL, s
   await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo'), /Abrí/);
   await assert.rejects(abrirCaja(1,'Ana'), /importe válido/);
   const turno = await abrirCaja(1,'Ana',100);
-  await revisarApertura(1,turno.id,'admin','aprobar');
+  assert.equal(turno.aperturaEstado,'aprobada');
+  assert.equal(turno.fondoOrigen,'inicial');
   await assert.rejects(abrirCaja(1,'Ana',0), /ya tiene/);
   await abrirCaja(2,'Luis',0);
   await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo',{efectivoRecibido:10}), /no alcanza/);
@@ -80,19 +86,19 @@ CREATE TABLE cambios_precio(id INTEGER PRIMARY KEY, venta_id INTEGER NOT NULL, s
   await assert.rejects(moverEfectivo(1,turno.id,'Ana','ingreso',1,'Tarde'), /arqueo/);
   const cierre = await cerrarCaja(1,turno.id,'Ana',135,'');
   assert.deepEqual(cierre,{contado:135,requiereMotivo:true});
-  assert.equal((await client.execute(`SELECT estado FROM caja_turnos WHERE id=${turno.id}`)).rows[0].estado,'pendiente');
-  assert.equal((await saldoUltimoCierre(1)).provisional,true);
+  // Sin aprobación: el cierre queda cerrado y la diferencia fuera de tolerancia genera una alerta.
+  assert.equal((await client.execute(`SELECT estado FROM caja_turnos WHERE id=${turno.id}`)).rows[0].estado,'cerrada');
+  assert.equal(await alertas(turno.id,'diferencia_cierre'),1);
   assert.equal((await saldoUltimoCierre(1)).disponible,135);
-  await assert.rejects(extraer(turno.id,1),/espera aprobación/);
   await rectificarCierre(1,turno.id,'admin',136,'Recuento supervisado');
   assert.equal((await client.execute(`SELECT declarado_cierre, efectivo_contado FROM caja_turnos WHERE id=${turno.id}`)).rows[0].declarado_cierre,135);
+  assert.equal((await saldoUltimoCierre(1)).disponible,136);
   await rectificarCierre(1,turno.id,'admin',135,'Confirmación');
-  await assert.rejects(aprobarCierre(1,turno.id,'admin'), /motivo del faltante/);
+  assert.equal(await alertas(turno.id,'diferencia_cierre'),1);
+  await assert.rejects(rectificarCierre(1,turno.id,'admin',135,''),/motivo/);
   await assert.rejects(registrarMotivoCierre(1,turno.id,'Luis','Sin dinero'), /no se puede modificar/);
   await registrarMotivoCierre(1,turno.id,'Ana','Faltó efectivo al contar');
-  await aprobarCierre(1,turno.id,'admin');
-  assert.equal((await db.select().from(cajaSaldoMovimientos).where(eq(cajaSaldoMovimientos.turnoId,turno.id)))[0].monto,-5);
-  await assert.rejects(rectificarCierre(1,turno.id,'admin',134,'Tarde'),/ya no admite/);
+  await assert.rejects(registrarMotivoCierre(1,turno.id,'Ana','Otro motivo'), /no se puede modificar/);
   await assert.rejects(cerrarCaja(1,turno.id,'Ana',135,'Repetido'));
   await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo'));
   await assert.rejects(moverEfectivo(1,turno.id,'Ana','ingreso',10,'Tarde'));
@@ -123,14 +129,14 @@ CREATE TABLE cambios_precio(id INTEGER PRIMARY KEY, venta_id INTEGER NOT NULL, s
   assert.equal(nuevo.fondoContado,37);
   assert.equal(nuevo.fondoEsperado,39);
   assert.equal(nuevo.diferenciaApertura,-2);
-  await assert.rejects(revisarApertura(1,nuevo.id,'admin','aprobar'), /motivo del faltante/);
-  await registrarMotivoApertura(1,nuevo.id,nuevo.aperturaUsuario,'Recibí menos efectivo');
-  await revisarApertura(1,nuevo.id,'admin','aprobar');
+  assert.equal(nuevo.aperturaEstado,'aprobada');
+  assert.equal(await alertas(nuevo.id,'diferencia_apertura'),1);
+  await rectificarApertura(1,nuevo.id,'admin',39,'Recuento correcto');
+  assert.equal((await cajaAbierta(1)).diferenciaApertura,0);
   assert.equal((await resumenCaja(nuevo)).esperado,39);
   await assert.rejects(extraer(turno.id,1,'nuevaClave123'), /cambió/);
   await cambiarArqueo(1,nuevo.id,true);
-  await cerrarCaja(1,nuevo.id,'Ana',39,'Recuento: sobrante de dos pesos');
-  await aprobarCierre(1,nuevo.id,'admin');
+  assert.deepEqual(await cerrarCaja(1,nuevo.id,'Ana',39,'Recuento: sobrante de dos pesos'),{contado:39,requiereMotivo:false});
   assert.equal((await saldoUltimoCierre(1)).disponible,39);
   await ingresarCambioCerrada(1,nuevo.id,'admin',5,'Billetes para cambio');
   assert.equal((await saldoUltimoCierre(1)).disponible,44);
@@ -147,7 +153,9 @@ CREATE TABLE cambios_precio(id INTEGER PRIMARY KEY, venta_id INTEGER NOT NULL, s
   await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo'),/traspaso/);
   await cancelarTraspaso(1,tercerTurno.id,'admin','Recuento requerido');
   assert.equal(await traspasoPendiente(tercerTurno.id),null);
+  await assert.rejects(iniciarTraspaso(1,tercerTurno.id,'Ana','Ana'), /importe válido/);
   await iniciarTraspaso(1,tercerTurno.id,'Ana','Ana',39);
+  await assert.rejects(recibirTraspaso(1,tercerTurno.id,'Luis','Luis'), /importe válido/);
   await recibirTraspaso(1,tercerTurno.id,'Luis','Luis',39);
   await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo'),/otro responsable/);
   await iniciarTraspaso(1,tercerTurno.id,'Luis','Luis',39);
@@ -199,50 +207,150 @@ CREATE TABLE cambios_precio(id INTEGER PRIMARY KEY, venta_id INTEGER NOT NULL, s
   const stockPesoAntes = (await db.select().from(stockSucursal).where(eq(stockSucursal.productoId,2)))[0].cantidad;
   await devolverVenta(1,peso.ventaId,'Ana','Producto dañado','QR-456',false);
   assert.equal((await db.select().from(stockSucursal).where(eq(stockSucursal.productoId,2)))[0].cantidad,stockPesoAntes);
+  // Los cobros por medio descuentan las devoluciones: lo que se compara con lo declarado.
+  const porMedio = (await resumenCaja(await cajaAbierta(1))).porMedio;
+  assert.equal(porMedio.qr, 40 + 20 + 15 + 15 + 60 + 60);
+
+  // Rectificar un cierre recalcula la apertura siguiente, aunque ese turno ya haya cerrado.
   const otraCaja = await cajaAbierta(2);
-  await revisarApertura(2,otraCaja.id,'admin','aprobar');
   await cambiarArqueo(2,otraCaja.id,true);
   assert.deepEqual(await cerrarCaja(2,otraCaja.id,'Luis',0,''),{contado:0,requiereMotivo:false});
-  assert.equal((await saldoUltimoCierre(2)).provisional,true);
   const siguiente = await abrirCaja(2,'Luis',0);
   assert.equal(siguiente.fondoInicial,0);
   await rectificarCierre(2,otraCaja.id,'admin',5,'Recuento supervisado');
   const siguienteActualizado = await cajaAbierta(2);
   assert.equal(siguienteActualizado.fondoInicial,5);
   assert.equal(siguienteActualizado.diferenciaApertura,-5);
-  await registrarMotivoApertura(2,siguiente.id,'Luis','Había menos al recibir');
-  await revisarApertura(2,siguiente.id,'admin','aprobar');
-  await aprobarCierre(2,otraCaja.id,'admin');
-  assert.equal((await cajaAbierta(2)).fondoInicial,5);
-  await db.insert(sucursales).values({id:3,nombre:'Prueba de anulación'});
+  await cambiarArqueo(2,siguiente.id,true);
+  await cerrarCaja(2,siguiente.id,'Luis',5,'');
+  await rectificarCierre(2,otraCaja.id,'admin',7,'Segundo recuento');
+  const cerradoActualizado = (await client.execute(`SELECT fondo_inicial, efectivo_esperado, diferencia FROM caja_turnos WHERE id=${siguiente.id}`)).rows[0];
+  assert.deepEqual([cerradoActualizado.fondo_inicial,cerradoActualizado.efectivo_esperado,cerradoActualizado.diferencia],[7,7,-2]);
+  await db.insert(sucursales).values({id:3,nombre:'Cajas independientes'});
   await db.insert(cajas).values({ id: 3, sucursalId: 3, numero: 1 });
-  const paraAnular = await abrirCaja(3,'Mara',10);
-  await revisarApertura(3,paraAnular.id,'admin','aprobar');
-  await cambiarArqueo(3,paraAnular.id,true);
-  await cerrarCaja(3,paraAnular.id,'Mara',5,'');
-  const posterior = await abrirCaja(3,'Mara',5);
-  assert.equal(posterior.fondoInicial,5);
-  await anularCierre(3,paraAnular.id,'admin','Conteo inválido');
-  assert.equal((await cajaAbierta(3)).fondoInicial,10);
-  assert.equal((await saldoUltimoCierre(3)).anulado,true);
+  const primeraTres = await abrirCaja(3,'Mara',10);
   await db.insert(cajas).values({ id: 4, sucursalId: 3, numero: 2 });
-  const segundo = await abrirCaja(3,'Lucía',0,'','lucia','{}',4);
+  const segundo = await abrirCaja(3,'Lucía',0,{usuario:'lucia',cajaId:4});
   assert.equal(segundo.cajaId,4);
   assert.equal((await cajaAbierta(3,db,4))?.id, segundo.id);
-  assert.equal((await cajaAbierta(3))?.id, posterior.id);
-  await revisarApertura(3,segundo.id,'admin','aprobar');
+  assert.equal((await cajaAbierta(3))?.id, primeraTres.id);
   await moverEfectivo(3,segundo.id,'Lucía','ingreso',7,'Cambio','lucia');
   await cambiarArqueo(3,segundo.id,true,'lucia','Lucía');
   await cerrarCaja(3,segundo.id,'Lucía',7,'','lucia');
-  await aprobarCierre(3,segundo.id,'admin');
   assert.equal((await saldoUltimoCierre(3,db,4))?.disponible,7);
-  assert.equal((await cajaAbierta(3))?.id,posterior.id);
-  console.log('Caja: apertura ciega, cobros, traspasos, revisión, saldos y cajas independientes OK.');
+  assert.equal((await cajaAbierta(3))?.id,primeraTres.id);
+
+  // ---------------------------------------------------------------------------
+  // Configuración por perfil
+  // ---------------------------------------------------------------------------
+  assert.equal(franjaActual([{nombre:'Noche',desde:'22:00',hasta:'06:00'}], ar('2026-11-24T23:00:00'))?.nombre,'Noche');
+  assert.equal(franjaActual([{nombre:'Noche',desde:'22:00',hasta:'06:00'}], ar('2026-11-24T03:00:00'))?.nombre,'Noche');
+  assert.equal(franjaActual([{nombre:'Noche',desde:'22:00',hasta:'06:00'}], ar('2026-11-24T12:00:00')),null);
+  assert.equal(vencimientoTurno({nombre:'Noche',desde:'22:00',hasta:'06:00'}, ar('2026-11-24T23:00:00')).getTime(), ar('2026-11-25T06:00:00').getTime());
+  assert.equal(vencimientoTurno({nombre:'Noche',desde:'22:00',hasta:'06:00'}, ar('2026-11-24T03:00:00')).getTime(), ar('2026-11-24T06:00:00').getTime());
+  assert.equal(vencimientoTurno(null, ar('2026-11-24T10:00:00')).getTime(), ar('2026-11-25T00:00:00').getTime());
+  const mañana = {nombre:'Mañana',desde:'08:00',hasta:'14:00'};
+  const casos = validarConfigCaja({ franjas:[mañana], casos:[{nombre:'Lunes mañana',monto:80,dias:[1],franjas:['Mañana']},{nombre:'Tras retiro',monto:30,trasRetiroAdmin:true}] }).casos;
+  assert.equal(casoAplicable(casos,{ahora:ar('2026-11-23T09:00:00'),franja:mañana,esPrimeraDelDia:false,huboRetiroAdmin:true})?.nombre,'Lunes mañana');
+  assert.equal(casoAplicable(casos,{ahora:ar('2026-11-24T09:00:00'),franja:mañana,esPrimeraDelDia:false,huboRetiroAdmin:true})?.nombre,'Tras retiro');
+  assert.equal(casoAplicable(casos,{ahora:ar('2026-11-24T09:00:00'),franja:mañana,esPrimeraDelDia:true,huboRetiroAdmin:false}),null);
+  assert.throws(() => validarConfigCaja({ casos:[{nombre:'X',monto:1,franjas:['Tarde']}] }), /franja que no existe/);
+  assert.throws(() => validarConfigCaja({ tolerancia:-1 }));
+
+  await db.insert(sucursales).values({id:5,nombre:'Perfiles'});
+  const [fijo] = await db.insert(cajaPerfiles).values({ nombre:'Fondo fijo', config: JSON.stringify(validarConfigCaja({ franjas:[mañana], casos:[{nombre:'Primera del día',monto:50,primeraDelDia:true}], conteoAperturaFijo:'sin_conteo', modoCierre:'visible', mediosCierre:['tarjeta'], traspaso:'sin_conteo', olvido:'bloqueo', tolerancia:1 })) }).returning();
+  const [automatico] = await db.insert(cajaPerfiles).values({ nombre:'Automático', config: JSON.stringify(validarConfigCaja({ olvido:'cierre_automatico' })) }).returning();
+  const [sinTraspaso] = await db.insert(cajaPerfiles).values({ nombre:'Sin traspaso', config: JSON.stringify(validarConfigCaja({ traspaso:'cerrar_abrir', modoCierre:'ciego' })) }).returning();
+  await db.insert(cajas).values([{ id:10, sucursalId:5, numero:1, perfilId:fijo.id }, { id:11, sucursalId:5, numero:2, perfilId:automatico.id }, { id:12, sucursalId:5, numero:3, perfilId:sinTraspaso.id }]);
+  await db.insert(productos).values({id:5,sku:'P5',nombre:'Yerba',precioVenta:10,stock:10});
+  await db.insert(stockSucursal).values({productoId:5,sucursalId:5,cantidad:10});
+
+  // Primera apertura del día con fondo fijo y sin conteo.
+  const plan = await planApertura(5,10,db,ar('2026-11-23T09:00:00'));
+  assert.deepEqual([plan.origen,plan.fondo,plan.requiereConteo,plan.franja?.nombre],['fijo',50,false,'Mañana']);
+  const t1 = await abrirCaja(5,'Eva',undefined,{usuario:'eva',cajaId:10,ahora:ar('2026-11-23T09:00:00')});
+  assert.deepEqual([t1.fondoInicial,t1.fondoContado,t1.fondoOrigen,t1.fondoCaso,t1.franja],[50,null,'fijo','Primera del día','Mañana']);
+  assert.equal(t1.venceEn.getTime(), ar('2026-11-23T14:00:00').getTime());
+  // Pasada la franja, el perfil bloquea las ventas hasta cerrar.
+  await assert.rejects(venderEnCaja(5,'Eva',[{productoId:5,cantidad:1}],'efectivo',{usuario:'eva',cajaId:10}), /superó su horario/);
+  // Traspaso sin conteo: solo se registra el cambio de responsable.
+  await iniciarTraspaso(5,t1.id,'eva','Eva');
+  await recibirTraspaso(5,t1.id,'leo','Leo');
+  const [traspasoLibre] = await db.select().from(cajaTraspasos).where(eq(cajaTraspasos.turnoId,t1.id));
+  assert.deepEqual([traspasoLibre.estado,traspasoLibre.contadoEntrada,traspasoLibre.detalleSalida],['recibido',null,'{"sinConteo":true}']);
+  assert.equal((await cajaAbierta(5,db,10)).responsableUsuario,'leo');
+  await cambiarArqueo(5,t1.id,true,'leo','Leo');
+  await assert.rejects(cerrarCaja(5,t1.id,'Leo',48,'','leo'), /tarjeta/);
+  // Con "muestra esperado" no se pide motivo; la diferencia supera la tolerancia de 1 y alerta.
+  assert.deepEqual(await cerrarCaja(5,t1.id,'Leo',48,'','leo',{tarjeta:3}),{contado:48,requiereMotivo:false});
+  const detalle = JSON.parse((await client.execute(`SELECT detalle_cierre FROM caja_turnos WHERE id=${t1.id}`)).rows[0].detalle_cierre);
+  assert.deepEqual(detalle.medios.tarjeta,{declarado:3,esperado:0,diferencia:3});
+  assert.equal(await alertas(t1.id,'diferencia_cierre'),1);
+  // Segunda apertura del día: usa el último cierre y exige conteo.
+  await assert.rejects(abrirCaja(5,'Leo',undefined,{usuario:'leo',cajaId:10,ahora:ar('2026-11-23T15:00:00')}), /importe válido/);
+  const t2 = await abrirCaja(5,'Leo',48,{usuario:'leo',cajaId:10,ahora:ar('2026-11-23T15:00:00')});
+  assert.deepEqual([t2.fondoInicial,t2.fondoOrigen,t2.diferenciaApertura,t2.franja],[48,'ultimo_cierre',0,'']);
+  assert.equal(t2.venceEn.getTime(), ar('2026-11-24T00:00:00').getTime());
+  assert.equal(await alertas(t2.id,'diferencia_apertura'),0);
+  await cambiarArqueo(5,t2.id,true,'leo','Leo');
+  await cerrarCaja(5,t2.id,'Leo',48,'','leo',{tarjeta:0});
+  // Al día siguiente vuelve el fondo fijo: faltan 2 para completarlo.
+  const t3 = await abrirCaja(5,'Leo',undefined,{usuario:'leo',cajaId:10,ahora:ar('2026-11-24T08:30:00')});
+  assert.equal(t3.fondoInicial,50);
+  let [rendicion] = await db.select().from(cajaRendiciones).where(eq(cajaRendiciones.turnoAperturaId,t3.id));
+  assert.deepEqual([rendicion.monto,rendicion.turnoOrigenId,rendicion.estado],[-2,t2.id,'pendiente']);
+  // Rectificar el cierre anterior cambia lo que hay que rendir, no el fondo fijo.
+  await rectificarCierre(5,t2.id,'admin',60,'Había un sobre sin contar');
+  [rendicion] = await db.select().from(cajaRendiciones).where(eq(cajaRendiciones.turnoAperturaId,t3.id));
+  assert.equal(rendicion.monto,10);
+  assert.equal((await cajaAbierta(5,db,10)).fondoInicial,50);
+  await assert.rejects(confirmarRendicion(rendicion.id,'admin','','Dueño'), /dónde quedó/);
+  await confirmarRendicion(rendicion.id,'admin','Caja fuerte','Dueño');
+  await assert.rejects(confirmarRendicion(rendicion.id,'admin','Caja fuerte','Dueño'), /ya fue confirmada/);
+  await assert.rejects(rectificarCierre(5,t2.id,'admin',61,'Otro recuento'), /ya fue confirmada/);
+
+  // Cierre automático de una caja olvidada.
+  const olvidada = await abrirCaja(5,'Ivo',20,{usuario:'ivo',cajaId:11,ahora:ar('2026-11-20T10:00:00')});
+  assert.ok(await procesarCajasVencidas() >= 1);
+  const cerradaSola = (await client.execute(`SELECT estado, cierre_automatico, efectivo_contado, diferencia FROM caja_turnos WHERE id=${olvidada.id}`)).rows[0];
+  assert.deepEqual([cerradaSola.estado,cerradaSola.cierre_automatico,cerradaSola.efectivo_contado,cerradaSola.diferencia],['cerrada',1,20,null]);
+  assert.equal(await alertas(olvidada.id,'cierre_automatico'),1);
+  assert.equal(await alertas(olvidada.id,'caja_sin_cerrar'),1);
+  assert.equal((await saldoUltimoCierre(5,db,11)).automatico,true);
+  // La caja con bloqueo queda abierta y alertada; procesar de nuevo no duplica alertas.
+  await procesarCajasVencidas();
+  assert.equal(await alertas(t3.id,'caja_sin_cerrar'),1);
+  assert.equal((await cajaAbierta(5,db,10)).id,t3.id);
+  const [alerta] = await db.select().from(cajaAlertas).where(eq(cajaAlertas.turnoId,t3.id));
+  await marcarAlertaVista(alerta.id,'admin');
+  await assert.rejects(marcarAlertaVista(alerta.id,'admin'), /ya fue marcada/);
+
+  // Perfil "cerrar y abrir": sin traspasos; cierre a ciegas sin motivo.
+  const t4 = await abrirCaja(5,'Ema',0,{usuario:'ema',cajaId:12});
+  await venderEnCaja(5,'Ema',[{productoId:5,cantidad:1}],'efectivo',{usuario:'ema',cajaId:12});
+  await assert.rejects(iniciarTraspaso(5,t4.id,'ema','Ema',10), /no admite traspasos/);
+  await cambiarArqueo(5,t4.id,true,'ema','Ema');
+  assert.deepEqual(await cerrarCaja(5,t4.id,'Ema',5,'','ema'),{contado:5,requiereMotivo:false});
+  // Acceso por caja: sin miembros elegidos la usan todos; con miembros elegidos, solo ellos. Administración (sin id) siempre.
+  assert.equal(await tieneAccesoCaja(12,7),true);
+  await db.insert(cajaAccesos).values({ cajaId:12, usuarioId:7 });
+  await assert.rejects(abrirCaja(5,'Otro',0,{usuario:'otro',usuarioId:8,cajaId:12}), /No tenés acceso/);
+  const t5 = await abrirCaja(5,'Ema',5,{usuario:'ema',usuarioId:7,cajaId:12});
+  await venderEnCaja(5,'Ema',[{productoId:5,cantidad:1}],'efectivo',{usuario:'ema',usuarioId:7,cajaId:12});
+  await db.delete(cajaAccesos).where(eq(cajaAccesos.cajaId,12));
+  await db.insert(cajaAccesos).values({ cajaId:12, usuarioId:9 });
+  await assert.rejects(venderEnCaja(5,'Ema',[{productoId:5,cantidad:1}],'efectivo',{usuario:'ema',usuarioId:7,cajaId:12}), /No tenés acceso/);
+  assert.deepEqual([...await cajasConAcceso(5,7)].sort(),[10,11]);
+  assert.deepEqual([...await cajasConAcceso(5,undefined)].sort(),[10,11,12]);
+  // Sin acceso igual puede cerrar la caja que tiene a cargo.
+  await cambiarArqueo(5,t5.id,true,'ema','Ema');
+  await cerrarCaja(5,t5.id,'Ema',15,'','ema');
+  const t6 = await abrirCaja(5,'Ivo',20,{usuario:'ivo',usuarioId:20,cajaId:11});
+  await db.insert(cajaAccesos).values({ cajaId:11, usuarioId:20 });
+  await iniciarTraspaso(5,t6.id,'ivo','Ivo',20);
+  await assert.rejects(recibirTraspaso(5,t6.id,'zoe','Zoe',20,'{}',21), /No tenés acceso/);
+  await recibirTraspaso(5,t6.id,'admin','Admin',20);
+  console.log('Caja: aperturas sin aprobación, fondo fijo, rendiciones, medios, traspasos por perfil, acceso por caja, horarios, cobros y saldos OK.');
 } finally {
   client.close();
-
 }
-
-
-
-

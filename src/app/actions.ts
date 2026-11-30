@@ -380,7 +380,7 @@ export async function cobrarVenta(
   const sucursalId = await sucursalOperativaId();
   if (!sucursalId) return { ok: false as const, error: "Creá una sucursal antes de cobrar." };
   try {
-    const resultado = await venderEnCaja(sucursalId, usuario.nombre, items, medioPago, { ...opts, usuario: usuario.usuario });
+    const resultado = await venderEnCaja(sucursalId, usuario.nombre, items, medioPago, { ...opts, usuario: usuario.usuario, usuarioId: usuario.rol === "admin" ? undefined : usuario.id });
     for (const ruta of ["/admin/caja", "/admin/ventas", "/admin/stock", "/admin/ventas/promociones", "/admin", "/tienda", "/tienda/productos"]) revalidatePath(ruta);
     return { ok: true as const, ...resultado, efectivoAntes: usuario.rol === "admin" ? resultado.efectivoAntes : null, efectivoDespues: usuario.rol === "admin" ? resultado.efectivoDespues : null };
   } catch (e) {

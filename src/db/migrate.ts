@@ -1,5 +1,6 @@
 import { stockDDL } from "./stock-config-schema";
 import { cajaDDL } from "./caja-ddl";
+import { CONFIG_POR_DEFECTO } from "../lib/caja-config";
 import { randomBytes, scryptSync } from "node:crypto";
 import { client, db } from "./index";
 import { guardarRespaldoStock } from "../lib/respaldos-stock";
@@ -340,6 +341,14 @@ const statements = [
 const alters = [
   `ALTER TABLE caja_turnos ADD COLUMN apertura_usuario TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE caja_turnos ADD COLUMN caja_id INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE caja_turnos ADD COLUMN perfil_config TEXT NOT NULL DEFAULT '{}'`,
+  `ALTER TABLE caja_turnos ADD COLUMN fondo_origen TEXT NOT NULL DEFAULT 'ultimo_cierre'`,
+  `ALTER TABLE caja_turnos ADD COLUMN fondo_caso TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE caja_turnos ADD COLUMN franja TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE caja_turnos ADD COLUMN vence_en INTEGER`,
+  `ALTER TABLE caja_turnos ADD COLUMN motivo_cierre_requerido INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE caja_turnos ADD COLUMN cierre_automatico INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE cajas ADD COLUMN perfil_id INTEGER REFERENCES caja_perfiles(id)`,
   `ALTER TABLE sucursales ADD COLUMN es_deposito INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE sucursales ADD COLUMN es_punto_venta INTEGER NOT NULL DEFAULT 1`,
   `ALTER TABLE sucursales ADD COLUMN es_mayorista INTEGER NOT NULL DEFAULT 0`,
@@ -436,6 +445,9 @@ const indices = [
   `CREATE INDEX IF NOT EXISTS idx_caja_cierres_pendientes ON caja_turnos(estado, sucursal_id, id)`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_caja_abierta ON caja_turnos(caja_id) WHERE estado = 'abierta'`,
   `CREATE INDEX IF NOT EXISTS idx_caja_turnos_caja ON caja_turnos(caja_id, id DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_caja_turnos_vencimiento ON caja_turnos(estado, vence_en)`,
+  `CREATE INDEX IF NOT EXISTS idx_caja_turnos_apertura ON caja_turnos(caja_id, abierto_en)`,
+  `CREATE INDEX IF NOT EXISTS idx_caja_turnos_motivo ON caja_turnos(caja_id, responsable_usuario, motivo_cierre_requerido)`,
   `CREATE INDEX IF NOT EXISTS idx_compras_sucursal ON compras(sucursal_id)`,
 ];
 
@@ -472,6 +484,11 @@ async function migrate() {
   await client.execute("DROP INDEX IF EXISTS idx_caja_abierta");
   await client.execute("INSERT OR IGNORE INTO cajas (sucursal_id, numero) SELECT id, 1 FROM sucursales");
   await client.execute("UPDATE caja_turnos SET caja_id = (SELECT id FROM cajas WHERE sucursal_id = caja_turnos.sucursal_id AND numero = 1) WHERE caja_id = 0");
+  // Perfiles de caja: las cajas sin perfil usan "Por defecto", que reproduce el funcionamiento anterior.
+  await client.execute({ sql: "INSERT INTO caja_perfiles (nombre, config, por_defecto) SELECT 'Por defecto', ?, 1 WHERE NOT EXISTS (SELECT 1 FROM caja_perfiles)", args: [JSON.stringify(CONFIG_POR_DEFECTO)] });
+  // Las aperturas y los cierres ya no se aprueban: lo pendiente se da por aprobado y queda anotado.
+  await client.execute("UPDATE caja_turnos SET apertura_estado = 'aprobada', apertura_revisada_por = 'Migración: sin aprobación', apertura_revisada_en = strftime('%s','now') WHERE apertura_estado = 'pendiente'");
+  await client.execute("UPDATE caja_turnos SET estado = 'cerrada', aprobado_por = 'Migración: sin aprobación', aprobado_en = strftime('%s','now') WHERE estado = 'pendiente'");
   if (nuevaColumnaRecibida) {
     await client.execute("UPDATE stock_movimiento_items SET cantidad_recibida = cantidad");
   }
@@ -527,6 +544,7 @@ async function migrate() {
     });
   }
   await client.execute("INSERT OR IGNORE INTO cajas (sucursal_id, numero) SELECT id, 1 FROM sucursales");
+  await client.execute("UPDATE cajas SET perfil_id = (SELECT id FROM caja_perfiles ORDER BY por_defecto DESC, id LIMIT 1) WHERE perfil_id IS NULL");
 
   // La sucursal más vieja es la que absorbe los datos previos a esta migración.
   const { rows: base } = await client.execute(

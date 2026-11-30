@@ -9,11 +9,24 @@ import { crearSucursal, seleccionarSucursal } from "@/app/actions";
 import { MapaSucursales } from "@/components/mapa-sucursales";
 import { TarjetaFlotante } from "@/components/tarjeta-flotante";
 import type { Actividad, EstadoCaja } from "@/components/mapa-interior";
+import { CajasConfiguracion, PerfilesCaja, type CajaConfigurable, type MiembroCaja, type PerfilCaja } from "@/components/configuracion-cajas";
 
 export type { Actividad, EstadoCaja };
 
 type Local = typeof sucursales.$inferSelect;
 type Caja = typeof cajas.$inferSelect;
+export type ConfigCajasPanel = { perfiles: PerfilCaja[]; cajas: CajaConfigurable[]; miembros: MiembroCaja[] };
+type Vista = "local" | "cajas";
+
+// Perfil, condiciones y miembros con acceso de las cajas del local, más los perfiles reutilizables.
+function ConfigCajasLocal({ localId, config }: { localId: number; config: ConfigCajasPanel }) {
+  const propias = config.cajas.filter(c => c.sucursalId === localId);
+  return <div className="space-y-6 p-5">
+    {propias.length === 0 ? <p className="text-sm text-slate-500">Este local no tiene cajas. Definí cuántas en la pestaña Local.</p> : <CajasConfiguracion cajas={propias} perfiles={config.perfiles} miembros={config.miembros} />}
+    <div className="border-t border-slate-100 pt-5"><PerfilesCaja perfiles={config.perfiles} /></div>
+    <div className="flex flex-wrap gap-3 text-sm"><Link href="/admin/caja/control" className="font-medium text-navy underline">Alertas y efectivo a rendir ↗</Link><Link href="/admin/caja/historial" className="font-medium text-navy underline">Historial de caja ↗</Link></div>
+  </div>;
+}
 
 function Tarjeta({ local, locales, cajas }: { local: Local; locales: Local[]; cajas: Caja[] }) {
   const router = useRouter();
@@ -72,7 +85,7 @@ function Tarjeta({ local, locales, cajas }: { local: Local; locales: Local[]; ca
   </div>;
 }
 
-export function PanelSucursal({ locales, cajas, estados, actividad }: { locales: Local[]; cajas: Caja[]; estados: EstadoCaja[]; actividad: Actividad[] }) {
+export function PanelSucursal({ locales, cajas, estados, actividad, configCajas, inicial }: { locales: Local[]; cajas: Caja[]; estados: EstadoCaja[]; actividad: Actividad[]; configCajas: ConfigCajasPanel; inicial: { localId: number; vista: Vista } | null }) {
   const router = useRouter();
   const [errorCajas, setErrorCajas] = useState("");
   const [ocupadoCajas, iniciarCajas] = useTransition();
@@ -95,9 +108,10 @@ export function PanelSucursal({ locales, cajas, estados, actividad }: { locales:
       router.push(`/admin/caja?caja=${cajaId}`);
     });
   }
-  const [seleccion, setSeleccion] = useState<number | null>(null);
-  // El formulario del local aparece recién al pedir "Más detalles" desde el mapa.
-  const [detalles, setDetalles] = useState(false);
+  const [seleccion, setSeleccion] = useState<number | null>(inicial?.localId ?? null);
+  // El formulario del local aparece recién al pedir "Más detalles" desde el mapa (o al llegar desde el atajo de Caja).
+  const [detalles, setDetalles] = useState(!!inicial);
+  const [vista, setVista] = useState<Vista>(inicial?.vista ?? "local");
   const [nuevo, setNuevo] = useState(false);
   const [nombre, setNombre] = useState("");
   const [direccion, setDireccion] = useState("");
@@ -113,7 +127,7 @@ export function PanelSucursal({ locales, cajas, estados, actividad }: { locales:
     return () => clearInterval(t);
   }, [router]);
   function elegir(id: number | null) { if (id !== seleccion) setDetalles(false); setSeleccion(id); if (id !== null) setNuevo(false); }
-  function masDetalles(id: number) { setSeleccion(id); setDetalles(true); setNuevo(false); }
+  function masDetalles(id: number) { setSeleccion(id); setDetalles(true); setNuevo(false); setVista("local"); }
   function abrirNuevo() { setNuevo(true); setSeleccion(null); setDetalles(false); setError(""); }
   const cerrarDetalles = useCallback(() => setDetalles(false), []);
   const cerrarNuevo = useCallback(() => setNuevo(false), []);
@@ -132,11 +146,16 @@ export function PanelSucursal({ locales, cajas, estados, actividad }: { locales:
         <form className="grid gap-3 sm:grid-cols-[1fr_1fr_auto] sm:items-end" action={agregar}><label className="label">Nombre<input className="input mt-1" value={nombre} onChange={e => setNombre(e.target.value)} maxLength={100} required autoFocus /></label><label className="label">Dirección<input className="input mt-1" value={direccion} onChange={e => setDireccion(e.target.value)} maxLength={200} /></label><button className="btn-primary" disabled={ocupado}>{ocupado ? "Creando…" : "Crear local"}</button>{error && <p role="alert" className="text-sm text-rose-700 sm:col-span-3">{error}</p>}</form>
       </div>
     </TarjetaFlotante>}
-    {actual && <TarjetaFlotante titulo={actual.nombre} subtitulo={`Sucursal #${actual.id} · Activa`} onCerrar={cerrarDetalles}>
-      <Tarjeta key={`${actual.id}-${cajas.filter(c => c.sucursalId === actual.id && c.activa).length}`} local={actual} locales={locales} cajas={cajas.filter(c => c.sucursalId === actual.id)} />
+    {actual && <TarjetaFlotante titulo={actual.nombre} subtitulo={`Sucursal #${actual.id} · Activa`} ancho="max-w-4xl" onCerrar={cerrarDetalles}>
+      <div role="tablist" aria-label="Configuración del local" className="flex gap-2 border-b border-slate-100 px-5 pt-4">
+        {([["local", "Local"], ["cajas", "Cajas: condiciones y acceso"]] as const).map(([v, texto]) => <button key={v} type="button" role="tab" aria-selected={vista === v} onClick={() => setVista(v)} className={`-mb-px border-b-2 px-3 py-2 text-sm font-semibold ${vista === v ? "border-emerald-700 text-emerald-900" : "border-transparent text-slate-500 hover:text-slate-700"}`}>{texto}</button>)}
+      </div>
+      {vista === "local"
+        ? <Tarjeta key={`${actual.id}-${cajas.filter(c => c.sucursalId === actual.id && c.activa).length}`} local={actual} locales={locales} cajas={cajas.filter(c => c.sucursalId === actual.id)} />
+        : <ConfigCajasLocal localId={actual.id} config={configCajas} />}
     </TarjetaFlotante>}
     <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-4 text-sm text-emerald-950">
-      <strong>Cómo configurar:</strong> tocá un local del mapa y elegí <strong>Más detalles</strong>. Ahí marcá una o varias funciones para cada local, elegí su depósito de abastecimiento y definí cuántas cajas pueden operar. Un local puede ser depósito y punto de venta a la vez. Cerrá y aprobá los turnos antes de quitar una caja.
+      <strong>Cómo configurar:</strong> tocá un local del mapa y elegí <strong>Más detalles</strong>. Ahí marcá una o varias funciones para cada local, elegí su depósito de abastecimiento y definí cuántas cajas pueden operar. En la pestaña <strong>Cajas</strong> elegí el perfil de cada caja (fondo, cierre, traspasos, horarios y tolerancia) y qué miembros pueden usarla. Un local puede ser depósito y punto de venta a la vez. Cerrá los turnos antes de quitar una caja.
     </div>
   </div>;
 }

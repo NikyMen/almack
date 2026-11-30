@@ -31,6 +31,14 @@ export const cajaTurnos = sqliteTable("caja_turnos", {
   diferencia: real("diferencia"),
   resumen: text("resumen"),
   observaciones: text("observaciones").notNull().default(""),
+  // Configuración del perfil vigente al abrir: los cambios de perfil aplican desde la próxima apertura.
+  perfilConfig: text("perfil_config").notNull().default("{}"),
+  fondoOrigen: text("fondo_origen").notNull().default("ultimo_cierre"),
+  fondoCaso: text("fondo_caso").notNull().default(""),
+  franja: text("franja").notNull().default(""),
+  venceEn: integer("vence_en", { mode: "timestamp" }),
+  motivoCierreRequerido: integer("motivo_cierre_requerido", { mode: "boolean" }).notNull().default(false),
+  cierreAutomatico: integer("cierre_automatico", { mode: "boolean" }).notNull().default(false),
 });
 export const cajaMovimientos = sqliteTable("caja_movimientos", {
   id: integer("id").primaryKey({ autoIncrement: true }),
@@ -102,4 +110,55 @@ export const cajaSaldoMovimientos = sqliteTable("caja_saldo_movimientos", {
   motivo: text("motivo").notNull(),
   responsable: text("responsable").notNull(),
   fecha: integer("fecha", { mode: "timestamp" }).default(sql`(strftime('%s','now'))`),
+});
+export const cajaPerfiles = sqliteTable("caja_perfiles", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  nombre: text("nombre").notNull(),
+  config: text("config").notNull().default("{}"),
+  porDefecto: integer("por_defecto", { mode: "boolean" }).notNull().default(false),
+  creadoEn: integer("creado_en", { mode: "timestamp" }).default(sql`(strftime('%s','now'))`),
+  actualizadoEn: integer("actualizado_en", { mode: "timestamp" }).default(sql`(strftime('%s','now'))`),
+});
+export const cajaConfigAuditoria = sqliteTable("caja_config_auditoria", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  entidad: text("entidad").notNull(),
+  entidadId: integer("entidad_id").notNull(),
+  usuario: text("usuario").notNull(),
+  anterior: text("anterior"),
+  nuevo: text("nuevo").notNull(),
+  fecha: integer("fecha", { mode: "timestamp" }).default(sql`(strftime('%s','now'))`),
+});
+export const cajaAlertas = sqliteTable("caja_alertas", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  sucursalId: integer("sucursal_id").notNull(),
+  cajaId: integer("caja_id").notNull(),
+  turnoId: integer("turno_id").notNull().references(() => cajaTurnos.id),
+  tipo: text("tipo").notNull(),
+  detalle: text("detalle").notNull(),
+  monto: real("monto"),
+  creadaEn: integer("creada_en", { mode: "timestamp" }).default(sql`(strftime('%s','now'))`),
+  vistaPor: text("vista_por"),
+  vistaEn: integer("vista_en", { mode: "timestamp" }),
+});
+export const cajaRendiciones = sqliteTable("caja_rendiciones", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  sucursalId: integer("sucursal_id").notNull(),
+  cajaId: integer("caja_id").notNull(),
+  turnoOrigenId: integer("turno_origen_id").notNull().references(() => cajaTurnos.id),
+  turnoAperturaId: integer("turno_apertura_id").notNull().references(() => cajaTurnos.id),
+  // Positivo: efectivo que sobró y hay que rendir. Negativo: faltante para completar el fondo fijo.
+  monto: real("monto").notNull(),
+  estado: text("estado").notNull().default("pendiente"),
+  destino: text("destino"),
+  recibidoPor: text("recibido_por"),
+  confirmadoPor: text("confirmado_por"),
+  confirmadoEn: integer("confirmado_en", { mode: "timestamp" }),
+  creadaEn: integer("creada_en", { mode: "timestamp" }).default(sql`(strftime('%s','now'))`),
+});
+// Miembros que pueden operar cada caja. Una caja sin filas la usan todos los miembros
+// de su sucursal con permiso de Caja; administración siempre puede.
+export const cajaAccesos = sqliteTable("caja_accesos", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  cajaId: integer("caja_id").notNull(),
+  usuarioId: integer("usuario_id").notNull(),
 });

@@ -3,6 +3,7 @@ import { db, cajas, cajaTurnos, cajaTraspasos, sucursales, ventas } from "@/db";
 import { requireAdmin } from "@/lib/auth";
 import { PageHeader } from "@/components/ui";
 import { PanelSucursal, type EstadoCaja, type Actividad } from "@/components/panel-sucursal";
+import { datosConfiguracionCajas } from "@/lib/caja-configuracion";
 
 const MIN = 60_000;
 /** Dos ventas separadas por menos de esto cuentan como clientes seguidos. */
@@ -27,8 +28,9 @@ function rachas(recientes: { sucursalId: number | null; fecha: Date | null }[], 
   return m;
 }
 
-export default async function SucursalesPage() {
+export default async function SucursalesPage({ searchParams }: { searchParams: Promise<{ local?: string; vista?: string }> }) {
   await requireAdmin();
+  const params = await searchParams;
   const ahora = Date.now();
   const deLocal = and(isNotNull(ventas.sucursalId), eq(ventas.canal, "local"), ne(ventas.estado, "cancelada"));
   const [locales, registros, activos, ultimas5h, recientes] = await Promise.all([
@@ -45,6 +47,8 @@ export default async function SucursalesPage() {
       .where(and(deLocal, gte(ventas.fecha, new Date(ahora - 60 * MIN)))).orderBy(desc(ventas.fecha), desc(ventas.id)).limit(600),
   ]);
   const racha = rachas(recientes, ahora);
+  const configCajas = await datosConfiguracionCajas(locales.map(l => l.id), true);
+  const localInicial = locales.find(l => l.id === Number(params.local))?.id ?? null;
   const actividad: Actividad[] = locales.map(l => ({
     sucursalId: l.id,
     ultimas5h: ultimas5h.find(u => u.sucursalId === l.id)?.n ?? 0,
@@ -86,6 +90,6 @@ export default async function SucursalesPage() {
   });
   return <div className="space-y-5">
     <PageHeader title="Panel de sucursal" subtitle="Configuración de locales, depósitos y cajas" />
-    <PanelSucursal locales={locales} cajas={registros} estados={estados} actividad={actividad} />
+    <PanelSucursal locales={locales} cajas={registros} estados={estados} actividad={actividad} configCajas={configCajas} inicial={localInicial ? { localId: localInicial, vista: params.vista === "cajas" ? "cajas" : "local" } : null} />
   </div>;
 }

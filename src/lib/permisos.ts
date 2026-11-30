@@ -14,9 +14,11 @@ export type ModuloKey =
   | "whatsapp"
   | "ia"
   | "equipo"
-  | "sucursales";
+  | "sucursales"
+  | "cajas_config";
 
-export type Modulo = { key: ModuloKey; label: string; href: string; oculto?: boolean };
+// `soloPermiso`: se asigna desde Equipo pero no aparece como sección en los menús.
+export type Modulo = { key: ModuloKey; label: string; href: string; oculto?: boolean; soloPermiso?: boolean };
 
 // `oculto` saca el módulo de los menús y de los permisos asignables, pero NO
 // desactiva la ruta ni el backend: /whatsapp y /tienda siguen funcionando si se
@@ -35,9 +37,12 @@ export const MODULOS: Modulo[] = [
   { key: "whatsapp", label: "WhatsApp", href: "/admin/whatsapp", oculto: true },
   { key: "ia", label: "Asistente IA", href: "/admin/ia" },
   { key: "equipo", label: "Equipo", href: "/admin/equipo" },
+  { key: "cajas_config", label: "Configurar cajas", href: "/admin/caja/configuracion", soloPermiso: true },
 ];
 
-export const MODULOS_VISIBLES = MODULOS.filter((m) => !m.oculto);
+export const MODULOS_VISIBLES = MODULOS.filter((m) => !m.oculto && !m.soloPermiso);
+// Lo que se puede asignar a un miembro desde Equipo.
+export const PERMISOS_ASIGNABLES = MODULOS.filter((m) => !m.oculto);
 
 // Permisos típicos para un miembro nuevo (el mostrador: caja y stock)
 export const PERMISOS_DEFAULT: ModuloKey[] = ["caja", "stock"];
@@ -96,6 +101,8 @@ export function moduloActivo(path: string): ModuloKey | null {
   if (path === "/admin/compras/carga") return "stock";
   let mejor: Modulo | null = null;
   for (const m of MODULOS) {
+    // La configuración de cajas se resalta como parte de Caja.
+    if (m.soloPermiso) continue;
     const base = m.href.endsWith("/") ? m.href : `${m.href}/`;
     if (path !== m.href && !path.startsWith(base)) continue;
     if (!mejor || m.href.length > mejor.href.length) mejor = m;

@@ -1,5 +1,5 @@
 export { stockConfiguracion, stockReglas } from "./stock-config-schema";
-export { cajaTurnos, cajaMovimientos, cajaSeguridad, cajaIntentos, cajaExtracciones, cajaTraspasos, cajaRevisiones, cajaSaldoMovimientos } from "./caja-schema";
+export { cajaTurnos, cajaMovimientos, cajaSeguridad, cajaIntentos, cajaExtracciones, cajaTraspasos, cajaRevisiones, cajaSaldoMovimientos, cajaPerfiles, cajaConfigAuditoria, cajaAlertas, cajaRendiciones, cajaAccesos } from "./caja-schema";
 import { cajaTurnos } from "./caja-schema";
 import { sqliteTable, text, integer, real } from "drizzle-orm/sqlite-core";
 import { sql } from "drizzle-orm";
@@ -40,6 +40,7 @@ export const cajas = sqliteTable("cajas", {
   sucursalId: integer("sucursal_id").notNull().references(() => sucursales.id),
   numero: integer("numero").notNull(),
   activa: integer("activa", { mode: "boolean" }).notNull().default(true),
+  perfilId: integer("perfil_id"),
 });
 
 // ---------------------------------------------------------------------------

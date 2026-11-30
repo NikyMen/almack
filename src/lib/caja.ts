@@ -1,7 +1,8 @@
 import { verificarClaveAdministrador } from "./clave-admin";
-import { db, cajas, cajaTurnos, cajaMovimientos, cajaTraspasos, cajaRevisiones, cajaSaldoMovimientos, ventas, ventaItems, ventaDevoluciones, productos, stockSucursal, cajaSeguridad, cajaIntentos, cajaExtracciones, promociones, cambiosPrecio } from "@/db";
+import { db, cajas, cajaTurnos, cajaMovimientos, cajaTraspasos, cajaRevisiones, cajaSaldoMovimientos, ventas, ventaItems, ventaDevoluciones, productos, stockSucursal, cajaSeguridad, cajaIntentos, cajaExtracciones, promociones, cambiosPrecio, cajaPerfiles, cajaAlertas, cajaRendiciones, cajaAccesos } from "@/db";
 import { cotizarPromocion } from "@/lib/promociones";
-import { and, eq, or, sql, desc, asc, gt, lt, ne, inArray } from "drizzle-orm";
+import { and, eq, or, sql, desc, asc, gt, gte, lt, ne, inArray, isNotNull } from "drizzle-orm";
+import { leerConfigCaja, franjaActual, inicioDelDia, casoAplicable, vencimientoTurno, MEDIOS_DECLARABLES, type ConfigCaja, type MedioDeclarable } from "./caja-config";
 import { cantidadValida, redondearCantidad } from "@/lib/cantidades";
 export type CajaTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 // El cliente SQLite embebido comparte conexión; serializamos sus operaciones
@@ -27,18 +28,45 @@ export async function cajaAbierta(sucursalId: number, executor: CajaTx | typeof 
   const [turno] = await executor.select().from(cajaTurnos).where(and(eq(cajaTurnos.sucursalId, sucursalId), eq(cajaTurnos.cajaId, id), eq(cajaTurnos.estado, "abierta")));
   return turno ?? null;
 }
-export async function cierrePendiente(sucursalId: number, executor: CajaTx | typeof db = db, cajaId?: number) {
-  const id = await cajaPredicado(sucursalId, cajaId, executor);
-  const [turno] = await executor.select().from(cajaTurnos).where(and(eq(cajaTurnos.sucursalId, sucursalId), eq(cajaTurnos.cajaId, id), eq(cajaTurnos.estado, "pendiente"))).orderBy(asc(cajaTurnos.id)).limit(1);
-  return turno ?? null;
-}
-async function turnoPorId(sucursalId: number, turnoId: number, estado: "abierta" | "pendiente", executor: CajaTx | typeof db) {
+type Turno = typeof cajaTurnos.$inferSelect;
+async function turnoPorId(sucursalId: number, turnoId: number, estado: "abierta" | "cerrada", executor: CajaTx | typeof db) {
   const [turno] = await executor.select().from(cajaTurnos).where(and(eq(cajaTurnos.sucursalId, sucursalId), eq(cajaTurnos.id, turnoId), eq(cajaTurnos.estado, estado))).limit(1);
   return turno ?? null;
 }
-async function exigirOrdenDeCierre(turno: typeof cajaTurnos.$inferSelect, executor: CajaTx) {
-  const [anterior] = await executor.select({ id: cajaTurnos.id }).from(cajaTurnos).where(and(eq(cajaTurnos.cajaId, turno.cajaId), eq(cajaTurnos.estado, "pendiente"), lt(cajaTurnos.id, turno.id))).limit(1);
-  if (anterior) throw new Error("Revisá primero el cierre anterior de esta caja.");
+// Perfil asignado a la caja; sin perfil, el marcado como "por defecto".
+export async function configDeCaja(cajaId: number, executor: CajaTx | typeof db = db): Promise<ConfigCaja> {
+  const [asignado] = await executor.select({ config: cajaPerfiles.config }).from(cajas).innerJoin(cajaPerfiles, eq(cajas.perfilId, cajaPerfiles.id)).where(eq(cajas.id, cajaId)).limit(1);
+  if (asignado) return leerConfigCaja(asignado.config);
+  const [defecto] = await executor.select({ config: cajaPerfiles.config }).from(cajaPerfiles).orderBy(desc(cajaPerfiles.porDefecto), asc(cajaPerfiles.id)).limit(1);
+  return leerConfigCaja(defecto?.config);
+}
+// Cada turno conserva la configuración con la que abrió.
+export function configDeTurno(turno: Pick<Turno, "perfilConfig">) {
+  return leerConfigCaja(turno.perfilConfig);
+}
+export function turnoVencido(turno: Pick<Turno, "venceEn">, ahora = new Date()) {
+  return !!turno.venceEn && turno.venceEn.getTime() <= ahora.getTime();
+}
+function exigirEnHorario(turno: Turno) {
+  if (turnoVencido(turno) && configDeTurno(turno).olvido !== "alerta") throw new Error("La caja superó su horario. Contá el efectivo y cerrala antes de seguir operando.");
+}
+// `usuarioId` ausente = administración. Una caja sin miembros asignados la usan todos los de su sucursal con permiso de Caja.
+export async function tieneAccesoCaja(cajaId: number, usuarioId: number | undefined, executor: CajaTx | typeof db = db) {
+  if (usuarioId === undefined) return true;
+  const filas = await executor.select({ usuarioId: cajaAccesos.usuarioId }).from(cajaAccesos).where(eq(cajaAccesos.cajaId, cajaId));
+  return !filas.length || filas.some(f => f.usuarioId === usuarioId);
+}
+export async function cajasConAcceso(sucursalId: number, usuarioId: number | undefined, executor: CajaTx | typeof db = db) {
+  const lista = await executor.select({ id: cajas.id }).from(cajas).where(eq(cajas.sucursalId, sucursalId));
+  if (usuarioId === undefined) return new Set(lista.map(c => c.id));
+  const accesos = lista.length ? await executor.select().from(cajaAccesos).where(inArray(cajaAccesos.cajaId, lista.map(c => c.id))) : [];
+  return new Set(lista.filter(c => { const filas = accesos.filter(a => a.cajaId === c.id); return !filas.length || filas.some(f => f.usuarioId === usuarioId); }).map(c => c.id));
+}
+async function exigirAccesoCaja(cajaId: number, usuarioId: number | undefined, tx: CajaTx) {
+  if (!(await tieneAccesoCaja(cajaId, usuarioId, tx))) throw new Error("No tenés acceso a esta caja. Pedile a administración que te habilite.");
+}
+async function registrarAlerta(tx: CajaTx, turno: Pick<Turno, "id" | "sucursalId" | "cajaId">, tipo: string, detalle: string, monto: number | null = null) {
+  await tx.insert(cajaAlertas).values({ sucursalId: turno.sucursalId, cajaId: turno.cajaId, turnoId: turno.id, tipo, detalle, monto }).onConflictDoNothing();
 }
 export async function traspasoPendiente(turnoId: number, executor: CajaTx | typeof db = db) {
   const [traspaso] = await executor.select().from(cajaTraspasos).where(and(eq(cajaTraspasos.turnoId, turnoId), eq(cajaTraspasos.estado, "pendiente"))).limit(1);
@@ -47,49 +75,100 @@ export async function traspasoPendiente(turnoId: number, executor: CajaTx | type
 function exigirResponsable(turno: typeof cajaTurnos.$inferSelect, usuario: string, nombre = usuario) {
   if (turno.responsableUsuario ? turno.responsableUsuario !== usuario : turno.responsable !== nombre) throw new Error("La caja está asignada a otro responsable.");
 }
-export async function resumenCaja(turno: typeof cajaTurnos.$inferSelect, executor: CajaTx | typeof db = db) {
-  const cobros = await executor.select({ medio: ventas.medioPago, total: sql<number>`coalesce(sum(${ventas.total}),0)`, cantidad: sql<number>`count(*)` }).from(ventas).where(and(eq(ventas.cajaTurnoId, turno.id), or(eq(ventas.estado, "completada"), eq(ventas.estado, "devuelta")))).groupBy(ventas.medioPago);
+export async function resumenCaja(turno: Turno, executor: CajaTx | typeof db = db) {
+  // `total` incluye las ventas devueltas porque su reintegro en efectivo figura como retiro;
+  // `neto` es lo cobrado por cada medio sin las devoluciones, para comparar con lo declarado.
+  const cobros = await executor.select({ medio: ventas.medioPago, total: sql<number>`coalesce(sum(${ventas.total}),0)`, neto: sql<number>`coalesce(sum(case when ${ventas.estado} = 'completada' then ${ventas.total} else 0 end),0)`, cantidad: sql<number>`count(*)` }).from(ventas).where(and(eq(ventas.cajaTurnoId, turno.id), or(eq(ventas.estado, "completada"), eq(ventas.estado, "devuelta")))).groupBy(ventas.medioPago);
   const movimientos = await executor.select().from(cajaMovimientos).where(eq(cajaMovimientos.turnoId, turno.id)).orderBy(desc(cajaMovimientos.id));
   const ingresos = redondear(movimientos.filter(m => m.tipo === "ingreso").reduce((a,m) => a + m.monto, 0));
   const retiros = redondear(movimientos.filter(m => m.tipo === "retiro").reduce((a,m) => a + m.monto, 0));
   const efectivo = redondear(cobros.find(c => c.medio === "efectivo")?.total ?? 0);
-  return { cobros, movimientos, ingresos, retiros, efectivo, esperado: redondear(turno.fondoInicial + efectivo + ingresos - retiros) };
+  const porMedio = Object.fromEntries(MEDIOS_DECLARABLES.map(m => [m, redondear(cobros.find(c => c.medio === m)?.neto ?? 0)])) as Record<MedioDeclarable, number>;
+  return { cobros, movimientos, ingresos, retiros, efectivo, porMedio, esperado: redondear(turno.fondoInicial + efectivo + ingresos - retiros) };
 }
-async function actualizarSiguiente(sucursalId: number, turnoId: number, nuevoSaldo: number, tx: CajaTx) {
-  const [origen] = await tx.select({ cajaId: cajaTurnos.cajaId }).from(cajaTurnos).where(and(eq(cajaTurnos.id, turnoId), eq(cajaTurnos.sucursalId, sucursalId)));
-  if (!origen) throw new Error("Turno inválido.");
-  let anteriorId = turnoId;
-  let saldo = nuevoSaldo;
+// Saldo que deja un turno cerrado para la siguiente apertura: su conteo, más o menos lo que
+// administración ingresó o extrajo con la caja cerrada.
+async function saldoDeTurno(turno: Turno, executor: CajaTx | typeof db) {
+  const extracciones = await executor.select({ monto: cajaExtracciones.monto }).from(cajaExtracciones).where(and(eq(cajaExtracciones.turnoId, turno.id), eq(cajaExtracciones.estadoCaja, "cerrada")));
+  const ingresos = await executor.select({ monto: cajaSaldoMovimientos.monto }).from(cajaSaldoMovimientos).where(and(eq(cajaSaldoMovimientos.turnoId, turno.id), eq(cajaSaldoMovimientos.tipo, "ingreso")));
+  const contado = turno.estado === "anulada" ? turno.efectivoEsperado ?? 0 : turno.efectivoContado ?? turno.efectivoEsperado ?? 0;
+  const extraido = redondear(extracciones.reduce((total, e) => total + e.monto, 0));
+  const ingresado = redondear(ingresos.reduce((total, m) => total + m.monto, 0));
+  return { turnoId: turno.id, contado, extraido, ingresado, anulado: turno.estado === "anulada", automatico: turno.cierreAutomatico, disponible: redondear(contado - extraido + ingresado) };
+}
+// Recalcula la apertura que siguió a un cierre rectificado.
+async function actualizarSiguiente(turno: Turno, tx: CajaTx) {
+  let actual = turno;
   for (;;) {
-    const [siguiente] = await tx.select().from(cajaTurnos).where(and(eq(cajaTurnos.cajaId, origen.cajaId), gt(cajaTurnos.id, anteriorId))).orderBy(asc(cajaTurnos.id)).limit(1);
+    const [siguiente] = await tx.select().from(cajaTurnos).where(and(eq(cajaTurnos.cajaId, actual.cajaId), gt(cajaTurnos.id, actual.id))).orderBy(asc(cajaTurnos.id)).limit(1);
     if (!siguiente) return;
-    if (siguiente.estado === "cerrada") throw new Error("Hay un cierre posterior aprobado. Revisá los turnos en orden.");
+    const saldo = (await saldoDeTurno(actual, tx)).disponible;
+    if (siguiente.fondoOrigen === "fijo") {
+      // El fondo fijo no cambia: lo que cambia es el efectivo a rendir.
+      const [rendicion] = await tx.select().from(cajaRendiciones).where(eq(cajaRendiciones.turnoAperturaId, siguiente.id)).limit(1);
+      const monto = redondear(saldo - siguiente.fondoInicial);
+      if (rendicion?.estado === "rendida" && rendicion.monto !== monto) throw new Error("La rendición del efectivo de la apertura siguiente ya fue confirmada. No se puede cambiar este cierre.");
+      if (rendicion && monto === 0) await tx.delete(cajaRendiciones).where(eq(cajaRendiciones.id, rendicion.id));
+      else if (rendicion) await tx.update(cajaRendiciones).set({ monto }).where(eq(cajaRendiciones.id, rendicion.id));
+      else if (monto !== 0) await tx.insert(cajaRendiciones).values({ sucursalId: siguiente.sucursalId, cajaId: siguiente.cajaId, turnoOrigenId: actual.id, turnoAperturaId: siguiente.id, monto });
+      return;
+    }
     const variacion = redondear(saldo - siguiente.fondoInicial);
     const nuevoEsperado = siguiente.efectivoEsperado === null ? null : redondear(siguiente.efectivoEsperado + variacion);
-    await tx.update(cajaTurnos).set({
+    const cambios = {
       fondoInicial: saldo,
       fondoEsperado: saldo,
       diferenciaApertura: siguiente.fondoContado === null ? null : redondear(siguiente.fondoContado - saldo),
       efectivoEsperado: nuevoEsperado,
-      diferencia: nuevoEsperado === null || siguiente.efectivoContado === null ? null : redondear(siguiente.efectivoContado - nuevoEsperado),
-    }).where(eq(cajaTurnos.id, siguiente.id));
-    if (siguiente.estado !== "anulada") return;
-    saldo = nuevoEsperado ?? saldo;
-    anteriorId = siguiente.id;
+      diferencia: nuevoEsperado === null || siguiente.efectivoContado === null || siguiente.cierreAutomatico ? null : redondear(siguiente.efectivoContado - nuevoEsperado),
+      // Un cierre automático asume que había lo esperado.
+      ...(siguiente.cierreAutomatico && nuevoEsperado !== null ? { efectivoContado: nuevoEsperado } : {}),
+    };
+    await tx.update(cajaTurnos).set(cambios).where(eq(cajaTurnos.id, siguiente.id));
+    // Solo los cierres anulados (registros anteriores) y los automáticos trasladan el cambio al turno que sigue.
+    if (siguiente.estado !== "anulada" && !siguiente.cierreAutomatico) return;
+    actual = { ...siguiente, ...cambios } as Turno;
   }
 }
-export async function abrirCaja(sucursalId: number, responsable: string, contado?: number, motivoApertura = "", usuario = responsable, detalle = "{}", cajaId?: number) {
+export type PlanApertura = Awaited<ReturnType<typeof planApertura>>;
+// Decide con cuánto arranca la caja: el primer caso de fondo fijo que se cumple, o el último cierre.
+export async function planApertura(sucursalId: number, cajaId: number, executor: CajaTx | typeof db = db, ahora = new Date()) {
+  const config = await configDeCaja(cajaId, executor);
+  const anterior = await saldoUltimoCierre(sucursalId, executor, cajaId);
+  const franja = franjaActual(config.franjas, ahora);
+  const [hoy] = await executor.select({ id: cajaTurnos.id }).from(cajaTurnos).where(and(eq(cajaTurnos.cajaId, cajaId), gte(cajaTurnos.abiertoEn, inicioDelDia(ahora)))).limit(1);
+  const caso = casoAplicable(config.casos, { ahora, franja, esPrimeraDelDia: !hoy, huboRetiroAdmin: (anterior?.extraido ?? 0) > 0 });
+  const fondo = caso ? caso.monto : anterior?.disponible ?? null;
+  return {
+    config, anterior, franja, caso, fondo,
+    origen: (caso ? "fijo" : anterior ? "ultimo_cierre" : "inicial") as "fijo" | "ultimo_cierre" | "inicial",
+    requiereConteo: !(caso && config.conteoAperturaFijo === "sin_conteo"),
+    // Diferencia entre lo que dejó el cierre y el fondo fijo: queda pendiente de rendir.
+    aRendir: caso && anterior ? redondear(anterior.disponible - caso.monto) : 0,
+  };
+}
+export async function abrirCaja(sucursalId: number, responsable: string, contado?: number, opciones: { usuario?: string; usuarioId?: number; detalle?: string; cajaId?: number; ahora?: Date } = {}) {
+  const usuario = opciones.usuario ?? responsable;
+  const ahora = opciones.ahora ?? new Date();
+  if (contado !== undefined) validarMonto(contado);
   return transaccionCaja(async tx => {
-    const id = await cajaPredicado(sucursalId, cajaId, tx);
+    const id = await cajaPredicado(sucursalId, opciones.cajaId, tx);
     const [caja] = await tx.select().from(cajas).where(and(eq(cajas.id, id), eq(cajas.sucursalId, sucursalId), eq(cajas.activa, true)));
     if (!caja) throw new Error("La caja no está disponible.");
+    await exigirAccesoCaja(id, opciones.usuarioId, tx);
     if (await cajaAbierta(sucursalId, tx, id)) throw new Error("Esta caja ya tiene un turno abierto.");
-    const anterior = await saldoUltimoCierre(sucursalId, tx, id);
-    validarMonto(contado ?? NaN);
-    const fondoInicial = anterior?.disponible ?? contado!;
-    const diferenciaApertura = anterior ? redondear(contado! - fondoInicial) : null;
-    if (motivoApertura.length > 500) throw new Error("El motivo no puede superar 500 caracteres.");
-    const [turno] = await tx.insert(cajaTurnos).values({ sucursalId, cajaId: id, responsable, responsableUsuario: usuario, aperturaUsuario: usuario, aperturaEstado: "pendiente", fondoInicial, fondoContado: contado!, detalleApertura: detalle, fondoEsperado: anterior?.disponible ?? null, diferenciaApertura, motivoApertura: motivoApertura.trim() }).returning();
+    const plan = await planApertura(sucursalId, id, tx, ahora);
+    if (plan.requiereConteo && contado === undefined) validarMonto(NaN);
+    const fondoInicial = plan.fondo ?? contado!;
+    const diferenciaApertura = contado !== undefined && plan.fondo !== null ? redondear(contado - plan.fondo) : null;
+    const [turno] = await tx.insert(cajaTurnos).values({
+      sucursalId, cajaId: id, responsable, responsableUsuario: usuario, aperturaUsuario: usuario, aperturaEstado: "aprobada",
+      fondoInicial, fondoContado: contado ?? null, detalleApertura: opciones.detalle ?? "{}", fondoEsperado: plan.fondo, diferenciaApertura,
+      abiertoEn: ahora, perfilConfig: JSON.stringify(plan.config), fondoOrigen: plan.origen, fondoCaso: plan.caso?.nombre ?? "",
+      franja: plan.franja?.nombre ?? "", venceEn: vencimientoTurno(plan.franja, ahora),
+    }).returning();
+    if (plan.anterior && plan.aRendir !== 0) await tx.insert(cajaRendiciones).values({ sucursalId, cajaId: id, turnoOrigenId: plan.anterior.turnoId, turnoAperturaId: turno.id, monto: plan.aRendir });
+    if (diferenciaApertura !== null && Math.abs(diferenciaApertura) > plan.config.tolerancia) await registrarAlerta(tx, turno, "diferencia_apertura", `Apertura con ${diferenciaApertura < 0 ? "faltante" : "sobrante"} de ${Math.abs(diferenciaApertura).toFixed(2)}.`, diferenciaApertura);
     return turno;
   });
 }
@@ -128,6 +207,7 @@ export async function devolverVenta(sucursalId: number, ventaId: number, usuario
     if (!turno || turno.arqueoEn) throw new Error("Abrí la caja de la venta y terminá el arqueo antes de registrar una devolución.");
     exigirResponsable(turno, usuarioId, usuario);
     if (await traspasoPendiente(turno.id, tx)) throw new Error("La caja está en traspaso.");
+    exigirEnHorario(turno);
     if (venta.facturada) throw new Error("La venta está facturada. Resolvé primero la nota de crédito correspondiente.");
     if (!["efectivo", "qr", "tarjeta"].includes(venta.medioPago)) throw new Error("Este medio de pago requiere un proceso de devolución externo.");
     if (venta.medioPago !== "efectivo" && !referencia.trim()) throw new Error("Registrá la referencia del reintegro confirmado al cliente.");
@@ -146,7 +226,9 @@ export async function devolverVenta(sucursalId: number, ventaId: number, usuario
   });
 }
 
-export async function cerrarCaja(sucursalId: number, turnoId: number, responsable: string, contado: number, observaciones: string, usuario = responsable, detalle = "{}") {
+export type DeclaracionMedios = Partial<Record<MedioDeclarable, number>>;
+// El cierre no se aprueba: queda cerrado y, si la diferencia supera la tolerancia, genera una alerta.
+export async function cerrarCaja(sucursalId: number, turnoId: number, responsable: string, contado: number, observaciones: string, usuario = responsable, medios: DeclaracionMedios = {}) {
   validarMonto(contado);
   if (observaciones.length > 2000) throw new Error("Las observaciones no pueden superar 2000 caracteres.");
   return transaccionCaja(async tx => {
@@ -155,101 +237,85 @@ export async function cerrarCaja(sucursalId: number, turnoId: number, responsabl
     exigirResponsable(turno, usuario, responsable);
     if (await traspasoPendiente(turnoId, tx)) throw new Error("La caja está en traspaso.");
     if (!turno.arqueoEn) throw new Error("Iniciá el arqueo antes de cerrar la caja.");
+    const config = configDeTurno(turno);
     const resumen = await resumenCaja(turno, tx);
     const diferencia = redondear(contado - resumen.esperado);
-    await tx.update(cajaTurnos).set({ estado: "pendiente", cerradoPor: responsable, cerradoEn: new Date(), efectivoContado: contado, declaradoCierre: contado, detalleCierre: detalle, efectivoEsperado: resumen.esperado, diferencia, resumen: JSON.stringify(resumen.cobros), observaciones: observaciones.trim() }).where(eq(cajaTurnos.id, turnoId));
-    return { contado, requiereMotivo: diferencia < 0 && !observaciones.trim() };
+    const declarados: Record<string, { declarado: number; esperado: number; diferencia: number }> = {};
+    for (const medio of config.mediosCierre) {
+      const valor = medios[medio];
+      if (valor === undefined) throw new Error(`Declará el total de ${medio === "qr" ? "QR" : "tarjeta"} del turno.`);
+      validarMonto(valor);
+      declarados[medio] = { declarado: valor, esperado: resumen.porMedio[medio], diferencia: redondear(valor - resumen.porMedio[medio]) };
+    }
+    const requiereMotivo = config.modoCierre === "ciego_motivo" && diferencia < 0 && !observaciones.trim();
+    await tx.update(cajaTurnos).set({ estado: "cerrada", cerradoPor: responsable, cerradoEn: new Date(), efectivoContado: contado, declaradoCierre: contado, detalleCierre: JSON.stringify({ medios: declarados }), efectivoEsperado: resumen.esperado, diferencia, resumen: JSON.stringify(resumen.cobros), observaciones: observaciones.trim(), motivoCierreRequerido: requiereMotivo, arqueoEn: null }).where(eq(cajaTurnos.id, turnoId));
+    const fuera = [
+      ...(Math.abs(diferencia) > config.tolerancia ? [`efectivo ${diferencia.toFixed(2)}`] : []),
+      ...Object.entries(declarados).filter(([, d]) => Math.abs(d.diferencia) > config.tolerancia).map(([m, d]) => `${m === "qr" ? "QR" : "tarjeta"} ${d.diferencia.toFixed(2)}`),
+    ];
+    if (fuera.length) await registrarAlerta(tx, turno, "diferencia_cierre", `Cierre con diferencia: ${fuera.join(" · ")}.`, diferencia);
+    return { contado, requiereMotivo };
   });
 }
 export async function registrarMotivoCierre(sucursalId: number, turnoId: number, usuario: string, motivo: string) {
   if (!motivo.trim() || motivo.length > 500) throw new Error("Escribí un motivo de hasta 500 caracteres.");
   return transaccionCaja(async tx => {
     const [turno] = await tx.select().from(cajaTurnos).where(and(eq(cajaTurnos.id, turnoId), eq(cajaTurnos.sucursalId, sucursalId)));
-    if (!turno || turno.estado !== "pendiente" || turno.responsableUsuario !== usuario || (turno.diferencia ?? 0) >= 0 || turno.observaciones) throw new Error("El motivo de este cierre ya no se puede modificar.");
-    await tx.update(cajaTurnos).set({ observaciones: motivo.trim() }).where(eq(cajaTurnos.id, turnoId));
+    if (!turno || turno.estado !== "cerrada" || turno.responsableUsuario !== usuario || !turno.motivoCierreRequerido || turno.observaciones) throw new Error("El motivo de este cierre ya no se puede modificar.");
+    await tx.update(cajaTurnos).set({ observaciones: motivo.trim(), motivoCierreRequerido: false }).where(eq(cajaTurnos.id, turnoId));
   });
 }
-export async function registrarMotivoApertura(sucursalId: number, turnoId: number, usuario: string, motivo: string) {
-  if (!motivo.trim() || motivo.length > 500) throw new Error("Escribí un motivo de hasta 500 caracteres.");
+// Correcciones de administración: quedan el valor original, el nuevo, quién y por qué.
+export async function rectificarApertura(sucursalId: number, turnoId: number, administrador: string, contado: number, motivo: string) {
+  validarMonto(contado);
+  if (!motivo.trim() || motivo.length > 500) throw new Error("Indicá el motivo de la rectificación.");
   return transaccionCaja(async tx => {
     const [turno] = await tx.select().from(cajaTurnos).where(and(eq(cajaTurnos.id, turnoId), eq(cajaTurnos.sucursalId, sucursalId)));
-    if (!turno || turno.aperturaEstado !== "pendiente" || turno.aperturaUsuario !== usuario || (turno.diferenciaApertura ?? 0) >= 0 || turno.motivoApertura) throw new Error("El motivo de esta apertura ya no se puede modificar.");
-    await tx.update(cajaTurnos).set({ motivoApertura: motivo.trim() }).where(eq(cajaTurnos.id, turnoId));
-  });
-}
-export async function revisarApertura(sucursalId: number, turnoId: number, administrador: string, accion: "aprobar" | "rectificar" | "anular", motivo = "", contado?: number) {
-  if (accion !== "aprobar" && (!motivo.trim() || motivo.length > 500)) throw new Error("Indicá el motivo de la revisión.");
-  if (accion === "rectificar") validarMonto(contado ?? NaN);
-  return transaccionCaja(async tx => {
-    const [turno] = await tx.select().from(cajaTurnos).where(and(eq(cajaTurnos.id, turnoId), eq(cajaTurnos.sucursalId, sucursalId)));
-    if (!turno || turno.aperturaEstado !== "pendiente") throw new Error("La apertura ya fue revisada.");
-    if (accion === "aprobar") {
-      if ((turno.diferenciaApertura ?? 0) < 0 && !turno.motivoApertura) throw new Error("El empleado debe registrar el motivo del faltante de apertura.");
-      await tx.update(cajaTurnos).set({ aperturaEstado: "aprobada", aperturaRevisadaPor: administrador, aperturaRevisadaEn: new Date() }).where(eq(cajaTurnos.id, turnoId));
-    } else if (accion === "rectificar") {
-      await tx.insert(cajaRevisiones).values({ turnoId, administrador, tipo: "apertura", contadoAnterior: turno.fondoContado ?? turno.fondoInicial, contadoNuevo: contado!, motivo: motivo.trim() });
-      await tx.update(cajaTurnos).set({ fondoContado: contado!, diferenciaApertura: turno.fondoEsperado === null ? null : redondear(contado! - turno.fondoEsperado) }).where(eq(cajaTurnos.id, turnoId));
-    } else {
-      await tx.insert(cajaRevisiones).values({ turnoId, administrador, tipo: "apertura_anulada", contadoAnterior: turno.fondoContado ?? turno.fondoInicial, contadoNuevo: turno.fondoContado ?? turno.fondoInicial, motivo: motivo.trim() });
-      await tx.update(cajaTurnos).set({ aperturaEstado: "anulada", aperturaRevisadaPor: administrador, aperturaRevisadaEn: new Date() }).where(eq(cajaTurnos.id, turnoId));
-    }
+    if (!turno) throw new Error("La apertura ya no está disponible.");
+    await tx.insert(cajaRevisiones).values({ turnoId, administrador, tipo: "apertura", contadoAnterior: turno.fondoContado ?? turno.fondoInicial, contadoNuevo: contado, motivo: motivo.trim() });
+    const diferenciaApertura = turno.fondoEsperado === null ? null : redondear(contado - turno.fondoEsperado);
+    await tx.update(cajaTurnos).set({ fondoContado: contado, diferenciaApertura }).where(eq(cajaTurnos.id, turnoId));
+    if (diferenciaApertura !== null && Math.abs(diferenciaApertura) > configDeTurno(turno).tolerancia) await registrarAlerta(tx, turno, "diferencia_apertura", `Apertura rectificada con diferencia de ${diferenciaApertura.toFixed(2)}.`, diferenciaApertura);
   });
 }
 export async function rectificarCierre(sucursalId: number, turnoId: number, administrador: string, contado: number, motivo: string) {
   validarMonto(contado);
   if (!motivo.trim() || motivo.length > 500) throw new Error("Indicá el motivo de la rectificación.");
   return transaccionCaja(async tx => {
-    const turno = await turnoPorId(sucursalId, turnoId, "pendiente", tx);
-    if (!turno || turno.id !== turnoId || turno.efectivoContado === null || turno.efectivoEsperado === null) throw new Error("El arqueo ya no admite rectificaciones.");
-    await exigirOrdenDeCierre(turno, tx);
-    await tx.insert(cajaRevisiones).values({ turnoId, administrador, contadoAnterior: turno.efectivoContado, contadoNuevo: contado, motivo: motivo.trim() });
-    await tx.update(cajaTurnos).set({ efectivoContado: contado, diferencia: redondear(contado - turno.efectivoEsperado) }).where(eq(cajaTurnos.id, turnoId));
-    await actualizarSiguiente(sucursalId, turnoId, contado, tx);
+    const turno = await turnoPorId(sucursalId, turnoId, "cerrada", tx);
+    if (!turno || turno.efectivoEsperado === null) throw new Error("Ese cierre no admite rectificaciones.");
+    await tx.insert(cajaRevisiones).values({ turnoId, administrador, contadoAnterior: turno.efectivoContado ?? turno.efectivoEsperado, contadoNuevo: contado, motivo: motivo.trim() });
+    const diferencia = redondear(contado - turno.efectivoEsperado);
+    await tx.update(cajaTurnos).set({ efectivoContado: contado, diferencia }).where(eq(cajaTurnos.id, turnoId));
+    if (Math.abs(diferencia) > configDeTurno(turno).tolerancia) await registrarAlerta(tx, turno, "diferencia_cierre", `Cierre rectificado con diferencia de ${diferencia.toFixed(2)}.`, diferencia);
+    await actualizarSiguiente({ ...turno, efectivoContado: contado, diferencia }, tx);
   });
 }
-export async function aprobarCierre(sucursalId: number, turnoId: number, administrador: string) {
-  return transaccionCaja(async tx => {
-    const turno = await turnoPorId(sucursalId, turnoId, "pendiente", tx);
-    if (!turno || turno.id !== turnoId) throw new Error("El cierre ya fue revisado o cambió.");
-    await exigirOrdenDeCierre(turno, tx);
-    if (turno.aperturaEstado === "pendiente") throw new Error("Revisá primero la apertura de este turno.");
-    if ((turno.diferencia ?? 0) < 0 && !turno.observaciones) throw new Error("El empleado debe registrar el motivo del faltante antes de aprobar.");
-    const aprobado = await tx.update(cajaTurnos).set({ estado: "cerrada", aprobadoPor: administrador, aprobadoEn: new Date() }).where(and(eq(cajaTurnos.id, turnoId), eq(cajaTurnos.estado, "pendiente")));
-    if (!aprobado.rowsAffected) throw new Error("El cierre ya fue revisado.");
-    if (turno.diferencia) await tx.insert(cajaSaldoMovimientos).values({ turnoId, tipo: "ajuste", monto: turno.diferencia, motivo: "Diferencia del arqueo aprobada", responsable: administrador });
-  });
-}
-export async function anularCierre(sucursalId: number, turnoId: number, administrador: string, motivo: string) {
-  if (!motivo.trim() || motivo.length > 500) throw new Error("Indicá el motivo de la anulación.");
-  return transaccionCaja(async tx => {
-    const turno = await turnoPorId(sucursalId, turnoId, "pendiente", tx);
-    if (!turno || turno.id !== turnoId || turno.efectivoEsperado === null) throw new Error("El cierre ya fue revisado o cambió.");
-    await exigirOrdenDeCierre(turno, tx);
-    await tx.insert(cajaRevisiones).values({ turnoId, administrador, tipo: "cierre_anulado", contadoAnterior: turno.efectivoContado ?? 0, contadoNuevo: turno.efectivoEsperado, motivo: motivo.trim() });
-    await tx.update(cajaTurnos).set({ estado: "anulada", aprobadoPor: administrador, aprobadoEn: new Date(), anulacionMotivo: motivo.trim() }).where(eq(cajaTurnos.id, turnoId));
-    await actualizarSiguiente(sucursalId, turnoId, turno.efectivoEsperado, tx);
-  });
-}
-export async function iniciarTraspaso(sucursalId: number, turnoId: number, usuario: string, responsable: string, contado: number, detalle = "{}") {
-  validarMonto(contado);
+export async function iniciarTraspaso(sucursalId: number, turnoId: number, usuario: string, responsable: string, contado?: number, detalle = "{}") {
   return transaccionCaja(async tx => {
     const turno = await turnoPorId(sucursalId, turnoId, "abierta", tx);
     if (!turno || turno.id !== turnoId) throw new Error("La caja cambió.");
     exigirResponsable(turno, usuario, responsable);
+    const modo = configDeTurno(turno).traspaso;
+    if (modo === "cerrar_abrir") throw new Error("Esta caja no admite traspasos: contá y cerrala; la otra persona hace una apertura nueva.");
+    if (modo === "doble_conteo") validarMonto(contado ?? NaN);
     if (turno.arqueoEn || await traspasoPendiente(turnoId, tx)) throw new Error("Ya hay un arqueo o traspaso en curso.");
     const esperado = (await resumenCaja(turno, tx)).esperado;
-    await tx.insert(cajaTraspasos).values({ turnoId, saliente: responsable, salienteUsuario: usuario, contadoSalida: contado, detalleSalida: detalle, esperado });
+    // Sin conteo, se registra solo el cambio de responsable.
+    await tx.insert(cajaTraspasos).values({ turnoId, saliente: responsable, salienteUsuario: usuario, contadoSalida: modo === "sin_conteo" ? esperado : contado!, detalleSalida: modo === "sin_conteo" ? JSON.stringify({ sinConteo: true }) : detalle, esperado });
   });
 }
-export async function recibirTraspaso(sucursalId: number, turnoId: number, usuario: string, responsable: string, contado: number, detalle = "{}") {
-  validarMonto(contado);
+export async function recibirTraspaso(sucursalId: number, turnoId: number, usuario: string, responsable: string, contado?: number, detalle = "{}", usuarioId?: number) {
   return transaccionCaja(async tx => {
     const turno = await turnoPorId(sucursalId, turnoId, "abierta", tx);
     if (!turno || turno.id !== turnoId) throw new Error("La caja cambió.");
     const traspaso = await traspasoPendiente(turnoId, tx);
     if (!traspaso) throw new Error("No hay un traspaso pendiente.");
     if (traspaso.salienteUsuario === usuario) throw new Error("La recepción debe confirmarla otra persona.");
-    const recibido = await tx.update(cajaTraspasos).set({ entrante: responsable, entranteUsuario: usuario, contadoEntrada: contado, detalleEntrada: detalle, estado: "recibido", recibidoEn: new Date() }).where(and(eq(cajaTraspasos.id, traspaso.id), eq(cajaTraspasos.estado, "pendiente")));
+    await exigirAccesoCaja(turno.cajaId, usuarioId, tx);
+    const sinConteo = configDeTurno(turno).traspaso === "sin_conteo";
+    if (!sinConteo) validarMonto(contado ?? NaN);
+    const recibido = await tx.update(cajaTraspasos).set({ entrante: responsable, entranteUsuario: usuario, contadoEntrada: sinConteo ? null : contado!, detalleEntrada: sinConteo ? JSON.stringify({ sinConteo: true }) : detalle, estado: "recibido", recibidoEn: new Date() }).where(and(eq(cajaTraspasos.id, traspaso.id), eq(cajaTraspasos.estado, "pendiente")));
     if (!recibido.rowsAffected) throw new Error("El traspaso ya fue recibido.");
     await tx.update(cajaTurnos).set({ responsable, responsableUsuario: usuario }).where(eq(cajaTurnos.id, turnoId));
   });
@@ -265,8 +331,39 @@ export async function cancelarTraspaso(sucursalId: number, turnoId: number, admi
     if (!cancelado.rowsAffected) throw new Error("El traspaso ya cambió.");
   });
 }
+// Cajas que siguen abiertas después de su horario. Se revisa al cargar Caja y el Panel,
+// así que no depende de una tarea programada.
+export async function procesarCajasVencidas(ahora = new Date()) {
+  const vencidas = await db.select().from(cajaTurnos).where(and(eq(cajaTurnos.estado, "abierta"), isNotNull(cajaTurnos.venceEn), lt(cajaTurnos.venceEn, ahora))).orderBy(asc(cajaTurnos.id)).limit(50);
+  for (const vencida of vencidas) {
+    await transaccionCaja(async tx => {
+      const turno = await turnoPorId(vencida.sucursalId, vencida.id, "abierta", tx);
+      if (!turno) return;
+      const config = configDeTurno(turno);
+      await registrarAlerta(tx, turno, "caja_sin_cerrar", `La caja sigue abierta después de su horario${turno.franja ? ` (franja ${turno.franja})` : ""}. Responsable: ${turno.responsable}.`);
+      if (config.olvido !== "cierre_automatico" || turno.arqueoEn || await traspasoPendiente(turno.id, tx)) return;
+      const resumen = await resumenCaja(turno, tx);
+      // Sin conteo se asume el efectivo esperado; la alerta indica que nadie lo contó.
+      await tx.update(cajaTurnos).set({ estado: "cerrada", cerradoPor: "Sistema (cierre automático)", cerradoEn: ahora, efectivoContado: resumen.esperado, declaradoCierre: null, efectivoEsperado: resumen.esperado, diferencia: null, resumen: JSON.stringify(resumen.cobros), cierreAutomatico: true }).where(and(eq(cajaTurnos.id, turno.id), eq(cajaTurnos.estado, "abierta")));
+      await registrarAlerta(tx, turno, "cierre_automatico", `Cierre automático sin conteo. Se asumió el efectivo esperado de ${resumen.esperado.toFixed(2)}.`, resumen.esperado);
+    });
+  }
+  return vencidas.length;
+}
+export async function marcarAlertaVista(alertaId: number, administrador: string, sucursales?: number[]) {
+  if (!Number.isSafeInteger(alertaId) || alertaId <= 0) throw new Error("Alerta inválida.");
+  const r = await db.update(cajaAlertas).set({ vistaPor: administrador, vistaEn: new Date() }).where(and(eq(cajaAlertas.id, alertaId), sql`${cajaAlertas.vistaEn} is null`, sucursales ? inArray(cajaAlertas.sucursalId, sucursales) : undefined));
+  if (!r.rowsAffected) throw new Error("La alerta ya fue marcada como vista.");
+}
+export async function confirmarRendicion(rendicionId: number, administrador: string, destino: string, recibidoPor: string, sucursales?: number[]) {
+  if (!Number.isSafeInteger(rendicionId) || rendicionId <= 0) throw new Error("Rendición inválida.");
+  if (!destino.trim() || destino.length > 200) throw new Error("Indicá dónde quedó el efectivo (hasta 200 caracteres).");
+  if (!recibidoPor.trim() || recibidoPor.length > 100) throw new Error("Indicá quién lo recibió (hasta 100 caracteres).");
+  const r = await db.update(cajaRendiciones).set({ estado: "rendida", destino: destino.trim(), recibidoPor: recibidoPor.trim(), confirmadoPor: administrador, confirmadoEn: new Date() }).where(and(eq(cajaRendiciones.id, rendicionId), eq(cajaRendiciones.estado, "pendiente"), sucursales ? inArray(cajaRendiciones.sucursalId, sucursales) : undefined));
+  if (!r.rowsAffected) throw new Error("La rendición ya fue confirmada.");
+}
 export type AjustePrecio = { tipo: "producto" | "total"; productoId?: number; precio?: number; actualizarStock?: boolean; nombrePromocion?: string; productoIds?: number[] };
-export async function venderEnCaja(sucursalId: number, cajero: string, items: { productoId: number; cantidad: number }[], medioPago: string, opts?: { clienteId?: number | null; canal?: string; permitirSinStock?: boolean; efectivoRecibido?: number; ajustePrecio?: AjustePrecio; usuario?: string; cajaId?: number }) {
+export async function venderEnCaja(sucursalId: number, cajero: string, items: { productoId: number; cantidad: number }[], medioPago: string, opts?: { clienteId?: number | null; canal?: string; permitirSinStock?: boolean; efectivoRecibido?: number; ajustePrecio?: AjustePrecio; usuario?: string; usuarioId?: number; cajaId?: number }) {
   if (!items.length || !["efectivo", "qr", "tarjeta"].includes(medioPago)) throw new Error("Revisá los productos y el medio de pago.");
   const ajuste = opts?.ajustePrecio;
   if (ajuste && opts?.canal === "online") throw new Error("El cambio de precio solo está disponible en Caja.");
@@ -289,6 +386,8 @@ export async function venderEnCaja(sucursalId: number, cajero: string, items: { 
     exigirResponsable(turno, opts?.usuario ?? cajero, cajero);
     if (await traspasoPendiente(turno.id, tx)) throw new Error("La caja está en traspaso.");
     if (turno.arqueoEn) throw new Error("La caja está en arqueo. No se pueden registrar ventas.");
+    exigirEnHorario(turno);
+    await exigirAccesoCaja(turno.cajaId, opts?.usuarioId, tx);
     const lineas: { productoId: number; cantidad: number; precioUnit: number; nombre: string; precioAnterior: number }[] = [];
     let total = 0;
     // Cada consulta es un viaje a Turso: los productos se leen en una sola consulta
@@ -377,24 +476,14 @@ export async function venderEnCaja(sucursalId: number, cajero: string, items: { 
 export async function saldoUltimoCierre(sucursalId: number, executor: CajaTx | typeof db = db, cajaId?: number) {
   const id = await cajaPredicado(sucursalId, cajaId, executor);
   const [turno] = await executor.select().from(cajaTurnos).where(and(eq(cajaTurnos.cajaId, id), ne(cajaTurnos.estado, "abierta"))).orderBy(desc(cajaTurnos.id)).limit(1);
-  if (!turno) return null;
-  const extracciones = await executor.select().from(cajaExtracciones).where(and(eq(cajaExtracciones.turnoId, turno.id), eq(cajaExtracciones.estadoCaja, "cerrada"))).orderBy(cajaExtracciones.id);
-  const movimientosSaldo = await executor.select().from(cajaSaldoMovimientos).where(eq(cajaSaldoMovimientos.turnoId, turno.id));
-  const ajustes = movimientosSaldo.filter(m => m.tipo === "ajuste");
-  const contado = turno.estado === "anulada" ? turno.efectivoEsperado ?? 0 : ajustes.length && turno.efectivoEsperado !== null
-    ? redondear(turno.efectivoEsperado + ajustes.reduce((total, m) => total + m.monto, 0))
-    : turno.efectivoContado ?? 0;
-  const extraido = redondear(extracciones.reduce((total, e) => total + e.monto, 0));
-  const ingresos = movimientosSaldo.filter(m => m.tipo === "ingreso");
-  const ingresado = redondear(ingresos.reduce((total, m) => total + m.monto, 0));
-  return { turnoId: turno.id, contado, extraido, ingresado, provisional: turno.estado === "pendiente", anulado: turno.estado === "anulada", disponible: redondear(contado - extraido + ingresado) };
+  return turno ? saldoDeTurno(turno, executor) : null;
 }
 export async function ingresarCambioCerrada(sucursalId: number, turnoId: number, administrador: string, monto: number, motivo: string) {
   validarMonto(monto, true);
   if (!motivo.trim() || motivo.length > 500) throw new Error("Indicá el motivo del ingreso.");
   return transaccionCaja(async tx => {
     const [origen] = await tx.select({ cajaId: cajaTurnos.cajaId }).from(cajaTurnos).where(and(eq(cajaTurnos.id, turnoId), eq(cajaTurnos.sucursalId, sucursalId)));
-    if (!origen || await cajaAbierta(sucursalId, tx, origen.cajaId) || await cierrePendiente(sucursalId, tx, origen.cajaId)) throw new Error("La caja debe estar cerrada y aprobada.");
+    if (!origen || await cajaAbierta(sucursalId, tx, origen.cajaId)) throw new Error("La caja debe estar cerrada.");
     const anterior = await saldoUltimoCierre(sucursalId, tx, origen.cajaId);
     if (!anterior || anterior.turnoId !== turnoId) throw new Error("El saldo cambió. Actualizá la pantalla.");
     await tx.insert(cajaSaldoMovimientos).values({ turnoId, tipo: "ingreso", monto, motivo: motivo.trim(), responsable: administrador });
@@ -428,7 +517,6 @@ export async function extraerEfectivo(datos: { sucursalId: number; turnoId: numb
     const abierta = await cajaAbierta(datos.sucursalId, tx, origen.cajaId);
     if (abierta?.arqueoEn) throw new Error("El arqueo está en curso. Cancelalo antes de extraer efectivo.");
     if (abierta && await traspasoPendiente(abierta.id, tx)) throw new Error("La caja está en traspaso.");
-    if (!abierta && await cierrePendiente(datos.sucursalId, tx, origen.cajaId)) throw new Error("El cierre espera aprobación.");
     const anterior = abierta ? null : await saldoUltimoCierre(datos.sucursalId, tx, origen.cajaId);
     if ((abierta?.id ?? anterior?.turnoId) !== datos.turnoId) throw new Error("La caja cambió. Actualizá la pantalla antes de extraer.");
     const disponible = abierta ? (await resumenCaja(abierta, tx)).esperado : anterior?.disponible ?? 0;

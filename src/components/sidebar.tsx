@@ -44,6 +44,7 @@ const ICONOS: Record<ModuloKey, LucideIcon> = {
   ia: Sparkles,
   equipo: UserCog,
   sucursales: Store,
+  cajas_config: Settings,
 };
 
 function SidebarContent({

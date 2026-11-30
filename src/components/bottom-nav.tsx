@@ -38,6 +38,7 @@ const ICONOS: Record<ModuloKey, LucideIcon> = {
   ia: Sparkles,
   equipo: UserCog,
   sucursales: LayoutDashboard,
+  cajas_config: ScanLine,
 };
 
 // Orden de preferencia para los dos slots de cada lado. Si el usuario no tiene
