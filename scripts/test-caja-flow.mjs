@@ -198,6 +198,11 @@ CREATE TABLE cambios_precio(id INTEGER PRIMARY KEY, venta_id INTEGER NOT NULL, s
   assert.equal((await db.select().from(cambiosPrecio)).length,4);
   const esperadoAntesDevolucion = (await resumenCaja(await cajaAbierta(1))).esperado;
   await assert.rejects(devolverVenta(1,efectivo.ventaId,'Admin','Producto devuelto'),/otro responsable/);
+  // Administración cobra en el turno de otro responsable; un miembro no.
+  await assert.rejects(venderEnCaja(1,'Luis',[{productoId:3,cantidad:1}],'tarjeta',{usuario:'luis',cajaId:1,permitirSinStock:true}), /otro responsable/);
+  const deAdmin = await venderEnCaja(1,'Admin',[{productoId:3,cantidad:1}],'tarjeta',{usuario:'admin',administrador:true,cajaId:1,permitirSinStock:true});
+  assert.equal((await db.select().from(ventas).where(eq(ventas.id,deAdmin.ventaId)))[0].cajero,'Admin');
+  assert.equal((await db.select().from(ventas).where(eq(ventas.id,deAdmin.ventaId)))[0].cajaTurnoId,(await cajaAbierta(1)).id);
   await devolverVenta(1,efectivo.ventaId,'Ana','Producto devuelto');
   assert.equal((await resumenCaja(await cajaAbierta(1))).esperado,esperadoAntesDevolucion-efectivo.total);
   assert.equal((await db.select().from(ventas).where(eq(ventas.id,efectivo.ventaId)))[0].estado,'devuelta');

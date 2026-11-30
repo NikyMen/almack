@@ -363,7 +363,7 @@ export async function confirmarRendicion(rendicionId: number, administrador: str
   if (!r.rowsAffected) throw new Error("La rendición ya fue confirmada.");
 }
 export type AjustePrecio = { tipo: "producto" | "total"; productoId?: number; precio?: number; actualizarStock?: boolean; nombrePromocion?: string; productoIds?: number[] };
-export async function venderEnCaja(sucursalId: number, cajero: string, items: { productoId: number; cantidad: number }[], medioPago: string, opts?: { clienteId?: number | null; canal?: string; permitirSinStock?: boolean; efectivoRecibido?: number; ajustePrecio?: AjustePrecio; usuario?: string; usuarioId?: number; cajaId?: number }) {
+export async function venderEnCaja(sucursalId: number, cajero: string, items: { productoId: number; cantidad: number }[], medioPago: string, opts?: { clienteId?: number | null; canal?: string; permitirSinStock?: boolean; efectivoRecibido?: number; ajustePrecio?: AjustePrecio; usuario?: string; usuarioId?: number; administrador?: boolean; cajaId?: number }) {
   if (!items.length || !["efectivo", "qr", "tarjeta"].includes(medioPago)) throw new Error("Revisá los productos y el medio de pago.");
   const ajuste = opts?.ajustePrecio;
   if (ajuste && opts?.canal === "online") throw new Error("El cambio de precio solo está disponible en Caja.");
@@ -383,7 +383,8 @@ export async function venderEnCaja(sucursalId: number, cajero: string, items: { 
       if (otra) throw new Error("La caja está asignada a otro responsable.");
     }
     if (!turno) throw new Error("Abrí la caja de esta sucursal antes de cobrar.");
-    exigirResponsable(turno, opts?.usuario ?? cajero, cajero);
+    // Administración puede cobrar en el turno de cualquier responsable; la venta queda a su nombre.
+    if (!opts?.administrador) exigirResponsable(turno, opts?.usuario ?? cajero, cajero);
     if (await traspasoPendiente(turno.id, tx)) throw new Error("La caja está en traspaso.");
     if (turno.arqueoEn) throw new Error("La caja está en arqueo. No se pueden registrar ventas.");
     exigirEnHorario(turno);

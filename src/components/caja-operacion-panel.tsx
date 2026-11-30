@@ -78,7 +78,8 @@ export function CajaOperacionPanel({ cajaId, turno, apertura, reglas, cierrePorM
   const traspasoSinConteo = reglas?.traspaso === "sin_conteo";
   const traspasoRecibeSinConteo = !!traspaso && traspaso.detalleSalida.includes("sinConteo");
   const bloqueada = !!reglas?.vencido && reglas.olvido !== "alerta";
-  const plegable = !!turno && !turno.arqueoEn && !traspaso && !bloqueada;
+  // Quien no puede usar la caja siempre ve el aviso: el panel no se pliega.
+  const plegable = !!turno && !turno.arqueoEn && !traspaso && !bloqueada && (esResponsable || esAdmin);
   const visible = abierto || !plegable;
   const hayAvisos = confirmacion !== null || cierrePorMotivarId !== null || !!error;
   const esperadoVisible = reglas?.modoCierre === "visible" && !!resumen;
@@ -150,7 +151,8 @@ export function CajaOperacionPanel({ cajaId, turno, apertura, reglas, cierrePorM
                 <button disabled={ocupado} className="btn-primary">Confirmar recepción</button>
               </form>)}
           </> : <>
-            {!esResponsable && <p className="text-sm text-slate-600">La caja está asignada a {turno.responsable}. Solo esa persona puede operar, contar y cerrar{reglas?.traspaso !== "cerrar_abrir" ? " o iniciar la entrega" : ""}.</p>}
+            {!esResponsable && !esAdmin && <div role="alert" className="rounded-lg border border-rose-300 bg-rose-50 p-3 text-sm text-rose-800"><p className="font-semibold">Esta caja pertenece a otro usuario: {turno.responsable}.</p><p>No podés cobrar ni operar en ella. Para usarla, ingresá con el usuario de {turno.responsable}{reglas?.traspaso === "cerrar_abrir" ? " o pedile que la cierre para abrirla con tu usuario" : " o pedile que te la entregue con “Entregar caja”"}.</p></div>}
+            {!esResponsable && esAdmin && !turno.arqueoEn && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">La caja está a cargo de <strong>{turno.responsable}</strong>. Como administrador podés cobrar en este turno: las ventas quedan a tu nombre. Contar, cerrar o entregar la caja solo lo puede hacer {turno.responsable}.</p>}
             {/* Todas las acciones del turno en una sola fila: las del responsable y las de administración. */}
             {!turno.arqueoEn && (esResponsable || esAdmin) && <div className="flex flex-wrap items-center gap-2">
               {esResponsable && <>{reglas?.traspaso !== "cerrar_abrir" && !bloqueada && <button disabled={ocupado} className="btn-ghost border border-slate-200" aria-expanded={modo === "traspaso"} onClick={() => setModo(modo === "traspaso" ? null : "traspaso")}>Entregar caja</button>}<button disabled={ocupado} className="btn-primary" onClick={() => ejecutar({ operacion: "iniciar_arqueo", turnoId: turno.id }, () => null)}>Contar y cerrar</button></>}
