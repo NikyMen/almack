@@ -12,3 +12,5 @@ next-env.d.ts
 *.tsbuildinfo
 # Comprobantes subidos desde la app (Compras) — se sirven por /api/uploads
 /uploads
+# Store de pnpm (si pnpm lo crea dentro del repo)
+.pnpm-store/
