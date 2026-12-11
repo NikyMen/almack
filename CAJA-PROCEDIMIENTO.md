@@ -30,6 +30,7 @@ Cada perfil define:
 - **Cambio de responsable**: doble conteo, cerrar y abrir nueva, o traspaso sin conteo.
 - **Si queda abierta fuera de horario**: solo alerta, alerta y bloqueo de ventas hasta cerrar, o cierre automático sin conteo.
 - **Tolerancia**: una diferencia mayor genera alerta.
+- **Tipo de venta**: minorista o mayorista. Una caja mayorista tiene además un **monto mínimo de compra** por venta (0 = sin mínimo).
 
 Las fechas y horarios se toman en hora de Argentina. Sin franja, la caja debería cerrarse antes de la medianoche del día en que abrió.
 
@@ -45,6 +46,18 @@ Las fechas y horarios se toman en hora de Argentina. Sin franja, la caja deberí
 - Registrar cada venta, devolución, ingreso para cambio y extracción en el momento en que ocurre.
 - Solo administración registra ingresos para cambio (con motivo) y extracciones (con su clave). El responsable verifica físicamente cada entrega o retiro.
 - El empleado ve los importes de las operaciones que realiza, pero no el saldo esperado ni los acumulados, salvo que su perfil cierre mostrando el esperado (solo durante el arqueo).
+
+## Venta mayorista
+
+Una caja con perfil mayorista cobra con las condiciones de cada producto, que administración carga en **Stock → (producto) → Condiciones mayoristas**:
+
+- **Escalas de precio**: precio por unidad o kg según la cantidad de la línea (ej.: desde 4 u $5.800, desde 12 u $5.400). Se cobra la escala más alta alcanzada; por debajo de la primera, el precio de venta. Cada escala tiene que ser más barata que la anterior.
+- **Cantidad mínima** por venta.
+- **Unidades por bulto** y, opcionalmente, **solo bultos cerrados** (la cantidad tiene que ser múltiplo del bulto). Con bulto cargado, los botones + y − suman o restan un bulto.
+
+Los productos sin condiciones se venden al precio de venta y sin mínimo. En la caja mayorista no se aplican promociones automáticas ni cambios de precio en el pedido: los precios se corrigen en Stock. Si el pedido no cumple un mínimo, un bulto o la compra mínima, la caja lo avisa y no deja cobrar; el servidor vuelve a controlarlo al registrar la venta.
+
+Cada venta queda marcada como mayorista. Las **Métricas de ventas** usan esa marca para el segmento mayorista; las ventas anteriores se clasifican por el local (mayorista sin punto de venta).
 
 ## Cambio de responsable
 

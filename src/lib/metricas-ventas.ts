@@ -26,7 +26,9 @@ export type Filtro = { desde: Date; hasta: Date; sucursalId: number | null; cate
 const n = (x: unknown) => Number(x ?? 0) || 0;
 const s = (x: unknown) => (x == null ? "" : String(x));
 const CATEGORIA = (alias: string) => `coalesce(nullif(trim(${alias}.categoria), ''), 'General')`;
-const SEGMENTO = `case when canal = 'online' then 'online' when coalesce((select es_mayorista from sucursales where id = ventas.sucursal_id), 0) = 1 then 'mayorista' else 'minorista' end`;
+// Mayorista: cobrada en una caja con perfil mayorista o, para ventas anteriores
+// a esa marca, en un local solo mayorista (sin punto de venta).
+const SEGMENTO = `case when canal = 'online' then 'online' when mayorista = 1 or coalesce((select es_mayorista = 1 and es_punto_venta = 0 from sucursales where id = ventas.sucursal_id), 0) = 1 then 'mayorista' else 'minorista' end`;
 const margen = (ganancia: number, ingreso: number) => (ingreso ? (ganancia / ingreso) * 100 : 0);
 
 // CTEs compartidas. `v`: ventas del período; `ia`: todas sus líneas (para
@@ -39,7 +41,7 @@ function base(f: Filtro) {
   if (f.categoria) args.push(f.categoria);
   const sql = `with
   v as (
-    select id, total, sucursal_id, caja_turno_id, canal, fecha from ventas
+    select id, total, sucursal_id, caja_turno_id, canal, fecha, ${SEGMENTO} as segmento from ventas
     where estado = 'completada' and fecha >= ? and fecha < ?${f.sucursalId ? " and sucursal_id = ?" : ""}${f.segmento ? ` and ${SEGMENTO} = ?` : ""}
   ),
   ia as (
@@ -92,11 +94,11 @@ export async function getTablero(f: Filtro, anteriorDesde: Date, porMes: boolean
   const local = `vm.fecha - ${ZONA_OFFSET_SEG}`;
   const rows = await q({ ...f, desde: anteriorDesde }, `,
   vm as materialized (
-    select v.id, v.sucursal_id, v.caja_turno_id, v.canal, v.fecha, case when v.fecha >= ? then 1 else 0 end as actual,
+    select v.id, v.sucursal_id, v.caja_turno_id, v.canal, v.segmento, v.fecha, case when v.fecha >= ? then 1 else 0 end as actual,
       ${totalVenta(f)} as tv, vg.ganancia, vg.ingreso, vg.unidades
     from v ${unirVg(f)} vg on vg.venta_id = v.id
   )
-  select 'g' as tipo, vm.actual, vm.sucursal_id, s.nombre as sucursal, s.es_mayorista, c.id as caja_id, c.numero as caja_numero, cs.nombre as caja_sucursal, vm.canal,
+  select 'g' as tipo, vm.actual, vm.sucursal_id, s.nombre as sucursal, s.es_mayorista, c.id as caja_id, c.numero as caja_numero, cs.nombre as caja_sucursal, vm.canal, vm.segmento,
       null as periodo, null as dia, null as hora,
       count(*) as tickets, coalesce(sum(vm.tv), 0) as total, coalesce(sum(vm.ganancia), 0) as ganancia, coalesce(sum(vm.ingreso), 0) as ingreso, coalesce(sum(vm.unidades), 0) as unidades
     from vm
@@ -104,16 +106,16 @@ export async function getTablero(f: Filtro, anteriorDesde: Date, porMes: boolean
     left join caja_turnos t on t.id = vm.caja_turno_id
     left join cajas c on c.id = t.caja_id
     left join sucursales cs on cs.id = c.sucursal_id
-    group by vm.actual, vm.sucursal_id, c.id, vm.canal
+    group by vm.actual, vm.sucursal_id, c.id, vm.canal, vm.segmento
   union all
-  select 's', vm.actual, null, null, null, null, null, null, null, strftime('${formato}', ${local}, 'unixepoch'), null, null,
+  select 's', vm.actual, null, null, null, null, null, null, null, null, strftime('${formato}', ${local}, 'unixepoch'), null, null,
       count(*), coalesce(sum(vm.tv), 0), coalesce(sum(vm.ganancia), 0), coalesce(sum(vm.ingreso), 0), 0
     from vm group by vm.actual, strftime('${formato}', ${local}, 'unixepoch')
   union all
-  select 'h', 1, null, null, null, null, null, null, null, null,
+  select 'h', 1, null, null, null, null, null, null, null, null, null,
       cast(strftime('%w', ${local}, 'unixepoch') as integer), cast(strftime('%H', ${local}, 'unixepoch') as integer),
       count(*), coalesce(sum(vm.tv), 0), 0, 0, 0
-    from vm where vm.actual = 1 group by 11, 12
+    from vm where vm.actual = 1 group by 12, 13
   limit 5000`, [corte]);
   return {
     actual: agruparTablero(rows.filter(r => r.tipo === "g" && n(r.actual) === 1)),
@@ -144,7 +146,7 @@ function agruparTablero(rows: Record<string, unknown>[]) {
     if (r.caja_id != null) acumular(cajas, `c${n(r.caja_id)}`, `Caja ${n(r.caja_numero)}`, s(r.caja_sucursal), a);
     else if (online) acumular(cajas, "online", "Tienda online", "Pedidos web", a);
     else acumular(cajas, `sin-${r.sucursal_id ?? "x"}`, "Sin caja registrada", s(r.sucursal) || "Ventas anteriores al control de caja", a);
-    const seg = online ? "online" : r.es_mayorista ? "mayorista" : "minorista";
+    const seg = r.segmento === "online" || r.segmento === "mayorista" ? r.segmento : online ? "online" : "minorista";
     const e = segmentos.get(seg) ?? vacio(); sumar(e, a); segmentos.set(seg, e);
   }
   const lista = (m: Map<string, { nombre: string; detalle: string; a: Acumulado }>) => [...m].map(([k, e]) => fila(k, e.nombre, e.detalle, e.a)).sort((x, y) => y.total - x.total);

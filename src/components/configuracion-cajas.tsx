@@ -85,6 +85,13 @@ function EditorPerfil({ inicial, usos = 0, onCancelar, onGuardado }: { inicial: 
       <div className="sm:col-span-2"><p className="label">Medios que se declaran al cerrar</p><div className="mt-1 flex flex-wrap gap-2 text-sm"><span className="rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-slate-500">Efectivo (siempre)</span>{MEDIOS_DECLARABLES.map(m => <label key={m} className="flex items-center gap-1.5 rounded-lg border border-slate-200 px-2 py-1"><input type="checkbox" className="h-4 w-4 accent-lime" checked={c.mediosCierre.includes(m)} onChange={() => set({ mediosCierre: alternar(c.mediosCierre, m) })} />{ETIQUETAS.medios[m]}</label>)}</div></div>
     </fieldset>
 
+    <fieldset className="grid gap-3 sm:grid-cols-2">
+      <legend className="mb-2 font-semibold text-navy">Tipo de venta</legend>
+      <Opciones etiqueta="Precios y condiciones" valor={c.venta} opciones={ETIQUETAS.venta} onChange={v => set({ venta: v })} />
+      {c.venta === "mayorista" && <label className="label block">Compra mínima por venta (0 = sin mínimo)<input className="input mt-1" type="number" min="0" step="0.01" required value={Number.isFinite(c.minimoCompra) ? c.minimoCompra : ""} onChange={e => set({ minimoCompra: e.target.value === "" ? NaN : Number(e.target.value) })} /></label>}
+      {c.venta === "mayorista" && <p className="text-xs text-slate-500 sm:col-span-2">La caja cobra con las escalas de precio de cada producto y exige su cantidad mínima y bulto cerrado (se cargan en Stock → Condiciones mayoristas). Los productos sin escalas se cobran al precio de venta. No se aplican promociones ni cambios de precio en el pedido.</p>}
+    </fieldset>
+
     {error && <p role="alert" className="rounded-lg bg-rose-50 p-3 text-sm text-rose-700">{error}</p>}
     <div className="flex gap-2"><button className="btn-primary" disabled={ocupado}>Guardar perfil</button><button type="button" className="btn-ghost" disabled={ocupado} onClick={onCancelar}>Cancelar</button></div>
   </form>;
@@ -109,7 +116,7 @@ export function PerfilesCaja({ perfiles }: { perfiles: PerfilCaja[] }) {
   const { correr, ocupado, avisos, setMensaje, router } = useAccion();
   return <section className="space-y-3">
     <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="font-semibold text-navy">Perfiles de caja</h3>{!editando && <button type="button" className="btn-primary inline-flex items-center gap-1.5" onClick={() => setEditando({ nombre: "", config: structuredClone(CONFIG_POR_DEFECTO) })}><Plus className="h-4 w-4" /> Nuevo perfil</button>}</div>
-    <p className="text-xs text-slate-500">Un perfil define fondo de apertura, conteo al cerrar, medios, traspasos, horarios y tolerancia. Si se usa en cajas de otras sucursales, el cambio también las alcanza. Aplica desde la próxima apertura.</p>
+    <p className="text-xs text-slate-500">Un perfil define fondo de apertura, conteo al cerrar, medios, traspasos, horarios, tolerancia y si la caja vende minorista o mayorista. Si se usa en cajas de otras sucursales, el cambio también las alcanza. Aplica desde la próxima apertura.</p>
     {avisos}
     {editando && !editando.id && <EditorPerfil inicial={editando} onCancelar={() => setEditando(null)} onGuardado={() => { setEditando(null); setMensaje("Perfil creado."); router.refresh(); }} />}
     {perfiles.map(p => editando?.id === p.id
@@ -124,6 +131,7 @@ export function PerfilesCaja({ perfiles }: { perfiles: PerfilCaja[] }) {
           <li>Franjas: {p.config.franjas.length ? p.config.franjas.map(f => `${f.nombre} ${f.desde}–${f.hasta}`).join(", ") : "sin franjas (vence a medianoche)"}</li>
           <li>Cierre: {ETIQUETAS.modoCierre[p.config.modoCierre]} · declara efectivo{p.config.mediosCierre.map(m => `, ${m === "qr" ? "QR" : "tarjeta"}`).join("")} · tolerancia {money(p.config.tolerancia)}</li>
           <li>Traspaso: {ETIQUETAS.traspaso[p.config.traspaso]} · Fuera de horario: {ETIQUETAS.olvido[p.config.olvido]}</li>
+          <li>Venta: {p.config.venta === "mayorista" ? `mayorista${p.config.minimoCompra > 0 ? ` · compra mínima ${money(p.config.minimoCompra)}` : ""}` : "minorista"}</li>
         </ul>
       </article>)}
   </section>;

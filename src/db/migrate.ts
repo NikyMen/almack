@@ -145,6 +145,15 @@ const statements = [
     badge TEXT DEFAULT '',
     oferta_del_dia INTEGER NOT NULL DEFAULT 0
   )`,
+  `CREATE TABLE IF NOT EXISTS producto_mayorista (
+    producto_id INTEGER PRIMARY KEY REFERENCES productos(id),
+    escalas TEXT NOT NULL DEFAULT '[]',
+    minimo REAL NOT NULL DEFAULT 0,
+    unidades_bulto REAL NOT NULL DEFAULT 0,
+    solo_bulto INTEGER NOT NULL DEFAULT 0,
+    actualizado_por TEXT NOT NULL DEFAULT '',
+    actualizado_en INTEGER DEFAULT (strftime('%s','now'))
+  )`,
   `CREATE TABLE IF NOT EXISTS tienda_pedidos (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     venta_id INTEGER NOT NULL UNIQUE REFERENCES ventas(id),
@@ -407,6 +416,7 @@ const alters = [
   `ALTER TABLE usuarios ADD COLUMN sucursal_id INTEGER REFERENCES sucursales(id)`,
   `ALTER TABLE clientes ADD COLUMN sucursal_id INTEGER REFERENCES sucursales(id)`,
   `ALTER TABLE compras ADD COLUMN stock_revertido INTEGER NOT NULL DEFAULT 0`,
+  `ALTER TABLE ventas ADD COLUMN mayorista INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE compras ADD COLUMN formato_id INTEGER REFERENCES proveedor_formatos(id)`,
   `ALTER TABLE compras ADD COLUMN formato_sugerido TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE proveedor_formatos ADD COLUMN instrucciones TEXT NOT NULL DEFAULT ''`,

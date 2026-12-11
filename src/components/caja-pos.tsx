@@ -1,11 +1,11 @@
 "use client";
 import { Overlay } from "@/components/overlay";
 
-import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from "react";
 import { useSearchParams } from "next/navigation";
 import {
   Search, Plus, Minus, Trash2, ShoppingCart, Loader2, CheckCircle2, Zap, Camera, ChevronUp, X, Pencil, TriangleAlert,
-  ListFilter,
+  ListFilter, Boxes,
 } from "lucide-react";
 import type { Producto } from "@/db/schema";
 import { money, moneyPreciso } from "@/lib/format";
@@ -20,10 +20,17 @@ import { usePromocionAutomatica } from "@/components/use-promocion-automatica";
 import type { AjustePrecio } from "@/lib/caja";
 import { ajusteVigente } from "@/lib/ajuste-carrito";
 import { RightDrawer } from "@/components/right-drawer";
+import { precioMayorista, proximaEscala, problemaLinea, problemaTotal, type Escala } from "@/lib/mayorista";
 
 type Ticket = { ventaId: number; total: number; items: number; medioPago: MedioPago; efectivoRecibido: number | null; vuelto: number | null };
 
-export function CajaPOS({ productos, cajaId }: { productos: Producto[]; cajaId: number }) {
+export type CondicionPOS = { escalas: Escala[]; minimo: number; unidadesBulto: number; soloBulto: boolean };
+export type MayoristaPOS = { minimoCompra: number; condiciones: Record<number, CondicionPOS> };
+
+const pasoBase = (p: Producto) => (p.unidadMedida === "kg" ? 0.1 : 1);
+const unidadCorta = (p: Producto) => (p.unidadMedida === "kg" ? "kg" : "u");
+
+export function CajaPOS({ productos, cajaId, mayorista = null }: { productos: Producto[]; cajaId: number; mayorista?: MayoristaPOS | null }) {
   const [busqueda, setBusqueda] = useState("");
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [eligiendoPago, setEligiendoPago] = useState(false);
@@ -46,16 +53,33 @@ export function CajaPOS({ productos, cajaId }: { productos: Producto[]; cajaId: 
   const [ajustes, setAjustes] = useAjustes();
   const { configAbierta, menuAbierto } = useNav();
   const permitirSinStock = ajustes.permitirSinStock;
+  const condicion = useCallback((p: Producto) => mayorista?.condiciones[p.id] ?? null, [mayorista]);
+  // Mayorista: con bulto se suma de a un bulto; al agregar se arranca desde el mínimo válido.
+  const pasoDe = useCallback((p: Producto) => condicion(p)?.unidadesBulto || pasoBase(p), [condicion]);
+  const reglasCantidad = useMemo(() => mayorista ? {
+    paso: pasoDe,
+    inicial: (p: Producto) => {
+      const c = condicion(p);
+      if (!c) return 1;
+      const base = Math.max(c.minimo, c.unidadesBulto || 1);
+      return c.soloBulto && c.unidadesBulto > 0 ? Math.ceil(base / c.unidadesBulto - 1e-9) * c.unidadesBulto : base;
+    },
+  } : undefined, [mayorista, condicion, pasoDe]);
   const {
     carrito, error, setError, enCarrito, total, unidades,
     agregar, cambiarCantidad, quitar, vaciar, buscar, agregarPorCodigo, items,
-  } = useCarrito(productos, permitirSinStock);
-  const promocion = usePromocionAutomatica(carrito.map(l => ({ productoId: l.producto.id, cantidad: l.cantidad })));
+  } = useCarrito(productos, permitirSinStock, reglasCantidad);
+  // Las promociones son minoristas: la caja mayorista no las cotiza.
+  const promocion = usePromocionAutomatica(mayorista ? [] : carrito.map(l => ({ productoId: l.producto.id, cantidad: l.cantidad })));
   const firmaCarrito = carrito.map(l => `${l.producto.id}:${l.cantidad}`).join("|");
   const ajusteActivo = ajusteVigente(ajustePrecio, firmaAjuste, firmaCarrito, carrito.map(l => l.producto.id));
   useEffect(() => { if (ajustePrecio && !ajusteActivo) setAjustePrecio(null); }, [ajustePrecio, ajusteActivo]);
-  const precioItem = (l: Linea) => ajusteActivo?.tipo === "producto" && ajusteActivo.productoId === l.producto.id ? ajusteActivo.precio! : l.producto.precioVenta;
-  const totalVisible = ajusteActivo?.tipo === "total" ? ajusteActivo.precio! : ajusteActivo?.tipo === "producto" ? carrito.reduce((sum, l) => sum + precioItem(l) * l.cantidad, 0) : promocion?.total ?? total;
+  const precioItem = (l: Linea) => mayorista ? precioMayorista(l.producto.precioVenta, condicion(l.producto)?.escalas ?? [], l.cantidad) : ajusteActivo?.tipo === "producto" && ajusteActivo.productoId === l.producto.id ? ajusteActivo.precio! : l.producto.precioVenta;
+  const totalVisible = mayorista ? Math.round(carrito.reduce((sum, l) => sum + precioItem(l) * l.cantidad, 0) * 100) / 100 : ajusteActivo?.tipo === "total" ? ajusteActivo.precio! : ajusteActivo?.tipo === "producto" ? carrito.reduce((sum, l) => sum + precioItem(l) * l.cantidad, 0) : promocion?.total ?? total;
+  const problemas = mayorista ? [
+    ...carrito.map(l => { const c = condicion(l.producto); return c ? problemaLinea(l.producto.nombre, l.cantidad, c) : null; }),
+    carrito.length ? problemaTotal(totalVisible, mayorista.minimoCompra) : null,
+  ].filter((x): x is string => !!x) : [];
   function guardarAjuste(e: React.FormEvent) {
     e.preventDefault();
     const precio = Number(precioNuevo);
@@ -146,6 +170,7 @@ export function CajaPOS({ productos, cajaId }: { productos: Producto[]; cajaId: 
 
   function cobrar() {
     if (carrito.length === 0) return;
+    if (problemas.length) { setError(problemas[0]); return; }
     setError("");
     setEligiendoPago(true);
   }
@@ -190,6 +215,7 @@ export function CajaPOS({ productos, cajaId }: { productos: Producto[]; cajaId: 
       <div className="mb-3 flex items-center gap-2 border-b border-slate-100 pb-3">
         <ShoppingCart className="h-4 w-4 text-slate-500" />
         <h2 className="font-semibold">Pedido</h2>
+        {mayorista && <span className="badge bg-navy text-white"><Boxes className="mr-1 h-3 w-3" />Mayorista</span>}
         {unidades > 0 && <span className="badge ml-auto bg-lime/15 text-navy">{carrito.length} productos</span>}
       </div>
 
@@ -216,16 +242,17 @@ export function CajaPOS({ productos, cajaId }: { productos: Producto[]; cajaId: 
             <div key={l.producto.id} className="flex items-center gap-2 py-2">
               <div className="min-w-0 flex-1">
                 <p className="truncate text-sm font-medium">{l.producto.nombre}</p>
-                <p className="text-xs text-slate-400">{money(precioItem(l))} / {l.producto.unidadMedida === "kg" ? "kg" : "u"}</p>
-                <button type="button" className="group mt-1 inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-emerald-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600" title={`Editar precio de ${l.producto.nombre}`} aria-label={`Editar precio de ${l.producto.nombre}`} onClick={() => { setEditandoPrecio({ tipo: "producto", productoId: l.producto.id }); setAjustePorConfirmar(null); setPrecioNuevo(String(precioItem(l))); setActualizarStock(true); setNombrePromocion(""); setError(""); }}><Pencil className="h-4 w-4 transition-transform group-hover:scale-110" /></button>
+                <p className="text-xs text-slate-400">{money(precioItem(l))} / {l.producto.unidadMedida === "kg" ? "kg" : "u"}{mayorista && precioItem(l) < l.producto.precioVenta && <span className="ml-1 text-emerald-700">· escala mayorista</span>}</p>
+                {mayorista && <InfoMayorista linea={l} condicion={condicion(l.producto)} />}
+                {!mayorista && <button type="button" className="group mt-1 inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-emerald-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600" title={`Editar precio de ${l.producto.nombre}`} aria-label={`Editar precio de ${l.producto.nombre}`} onClick={() => { setEditandoPrecio({ tipo: "producto", productoId: l.producto.id }); setAjustePorConfirmar(null); setPrecioNuevo(String(precioItem(l))); setActualizarStock(true); setNombrePromocion(""); setError(""); }}><Pencil className="h-4 w-4 transition-transform group-hover:scale-110" /></button>}
                 {l.producto.precioCompra <= 0 && <p className="text-xs text-amber-700">Precio de costo no cargado</p>}
               </div>
               <div className="flex items-center gap-1">
-                <button className="btn-ghost px-2 py-1.5" onClick={() => agregar(l.producto, l.producto.unidadMedida === "kg" ? -0.1 : -1)} aria-label={l.producto.unidadMedida === "kg" ? "Quitar 100 gramos" : "Quitar una unidad"}>
+                <button className="btn-ghost px-2 py-1.5" onClick={() => agregar(l.producto, -pasoDe(l.producto))} aria-label={condicion(l.producto)?.unidadesBulto ? "Quitar un bulto" : l.producto.unidadMedida === "kg" ? "Quitar 100 gramos" : "Quitar una unidad"}>
                   <Minus className="h-3.5 w-3.5" />
                 </button>
-                <CantidadCarrito linea={l} cambiarCantidad={cambiarCantidad} />
-                <button className="btn-ghost px-2 py-1.5" onClick={() => agregar(l.producto, l.producto.unidadMedida === "kg" ? 0.1 : 1)} aria-label={l.producto.unidadMedida === "kg" ? "Agregar 100 gramos" : "Agregar una unidad"}>
+                <CantidadCarrito linea={l} cambiarCantidad={cambiarCantidad} paso={mayorista ? pasoDe(l.producto) : undefined} />
+                <button className="btn-ghost px-2 py-1.5" onClick={() => agregar(l.producto, pasoDe(l.producto))} aria-label={condicion(l.producto)?.unidadesBulto ? "Agregar un bulto" : l.producto.unidadMedida === "kg" ? "Agregar 100 gramos" : "Agregar una unidad"}>
                   <Plus className="h-3.5 w-3.5" />
                 </button>
               </div>
@@ -241,16 +268,17 @@ export function CajaPOS({ productos, cajaId }: { productos: Producto[]; cajaId: 
       )}
 
       {error && <p className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-600">{error}</p>}
+      {problemas.length > 0 && <ul className="mt-3 space-y-1 rounded-lg bg-amber-50 px-3 py-2 text-sm text-amber-900" aria-label="Condiciones mayoristas pendientes">{problemas.map(p => <li key={p}>{p}</li>)}</ul>}
 
       <div className="mt-4 border-t border-slate-100 pt-3">
         {!ajusteActivo && promocion && <p className="mb-2 text-sm text-emerald-700">{promocion.description}{promocion.discount > 0 ? ` · -${money(promocion.discount)}` : ""}</p>}
         {ajusteActivo && <div className="mb-2 flex items-center justify-between gap-2 text-xs text-emerald-700"><span>Cambio de precio pendiente · se aplicará al cobrar</span><button type="button" className="underline" onClick={() => setAjustePrecio(null)}>Quitar</button></div>}
         <div className="mb-3 flex items-end justify-between">
-          <span className="flex items-center gap-1 text-sm text-slate-500">Total{carrito.length > 0 && <button type="button" className="group inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-emerald-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600" title="Editar monto total" aria-label="Editar monto total" onClick={() => { setEditandoPrecio({ tipo: "total" }); setAjustePorConfirmar(null); setPrecioNuevo(String(totalVisible)); setActualizarStock(false); setNombrePromocion(""); setProductosPromocion(carrito.map(l => l.producto.id)); setError(""); }}><Pencil className="h-4 w-4 transition-transform group-hover:scale-110" /></button>}</span>
+          <span className="flex items-center gap-1 text-sm text-slate-500">Total{carrito.length > 0 && !mayorista && <button type="button" className="group inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-emerald-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600" title="Editar monto total" aria-label="Editar monto total" onClick={() => { setEditandoPrecio({ tipo: "total" }); setAjustePorConfirmar(null); setPrecioNuevo(String(totalVisible)); setActualizarStock(false); setNombrePromocion(""); setProductosPromocion(carrito.map(l => l.producto.id)); setError(""); }}><Pencil className="h-4 w-4 transition-transform group-hover:scale-110" /></button>}</span>
           <span className="text-2xl font-bold tabular-nums text-navy">{money(totalVisible)}</span>
         </div>
         <div className="flex gap-2">
-          <button className="btn-primary flex-1 justify-center py-3 text-base" disabled={carrito.length === 0 || pendiente} onClick={cobrar}>
+          <button className="btn-primary flex-1 justify-center py-3 text-base" disabled={carrito.length === 0 || pendiente || problemas.length > 0} onClick={cobrar}>
             {pendiente ? <Loader2 className="h-5 w-5 animate-spin" /> : "Cobrar"}
           </button>
           {carrito.length > 0 && (
@@ -341,6 +369,7 @@ export function CajaPOS({ productos, cajaId }: { productos: Producto[]; cajaId: 
                   </span>
                   <span className="text-right text-base font-bold tabular-nums leading-none text-navy">
                     {money(p.precioVenta)} / {p.unidadMedida === "kg" ? "kg" : "u"}
+                    {mayorista && condicion(p) && <ResumenCondicion p={p} c={condicion(p)!} />}
                   </span>
                 </div>
               </button>
@@ -450,13 +479,36 @@ export function CajaPOS({ productos, cajaId }: { productos: Producto[]; cajaId: 
 }
 
 
-function CantidadCarrito({ linea, cambiarCantidad }: { linea: Linea; cambiarCantidad: (producto: Linea["producto"], cantidad: number) => void }) {
+function CantidadCarrito({ linea, cambiarCantidad, paso }: { linea: Linea; cambiarCantidad: (producto: Linea["producto"], cantidad: number) => void; paso?: number }) {
   const [texto, setTexto] = useState(String(linea.cantidad));
   useEffect(() => setTexto(String(linea.cantidad)), [linea.cantidad]);
   return <input className="input w-20 px-1 text-center text-sm" type="number"
     min={linea.producto.unidadMedida === "kg" ? "0.001" : "1"}
-    step={linea.producto.unidadMedida === "kg" ? "0.001" : "1"}
+    step={paso ?? (linea.producto.unidadMedida === "kg" ? "0.001" : "1")}
     value={texto} onChange={e => setTexto(e.target.value)}
     onBlur={() => { cambiarCantidad(linea.producto, Number(texto)); setTexto(String(linea.cantidad)); }}
     aria-label={linea.producto.unidadMedida === "kg" ? "Cantidad en kilos" : "Cantidad en unidades"} />;
+}
+
+// Escala aplicada y cuánto falta para la próxima, debajo de cada línea mayorista.
+function InfoMayorista({ linea, condicion }: { linea: Linea; condicion: CondicionPOS | null }) {
+  if (!condicion) return null;
+  const u = unidadCorta(linea.producto);
+  const proxima = proximaEscala(condicion.escalas, linea.cantidad);
+  const bultos = condicion.unidadesBulto > 0 ? Math.round(linea.cantidad / condicion.unidadesBulto * 100) / 100 : null;
+  return <p className="text-xs text-slate-500">
+    {bultos !== null && <>{bultos.toLocaleString("es-AR")} bulto{bultos === 1 ? "" : "s"} de {condicion.unidadesBulto} {u}</>}
+    {bultos !== null && proxima && " · "}
+    {proxima && <>desde {proxima.desde} {u}: {money(proxima.precio)}</>}
+  </p>;
+}
+
+function ResumenCondicion({ p, c }: { p: Producto; c: CondicionPOS }) {
+  const u = unidadCorta(p);
+  const partes = [
+    c.escalas.length ? `desde ${c.escalas[0].desde} ${u}: ${money(c.escalas[0].precio)}` : "",
+    c.minimo > 0 ? `mín. ${c.minimo} ${u}` : "",
+    c.unidadesBulto > 0 ? `${c.soloBulto ? "solo bulto" : "bulto"} x${c.unidadesBulto}` : "",
+  ].filter(Boolean);
+  return <span className="mt-1 block text-[11px] font-medium leading-tight text-emerald-700">{partes.join(" · ")}</span>;
 }

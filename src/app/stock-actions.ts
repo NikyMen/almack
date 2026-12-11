@@ -1,5 +1,6 @@
 "use server";
-import { db, productos, stockConfiguracion, stockReglas } from "@/db";
+import { db, productos, stockConfiguracion, stockReglas, productoMayorista } from "@/db";
+import { leerEscalas, validarCondiciones, SIN_CONDICIONES, type CondicionesMayorista } from "@/lib/mayorista";
 import { eq } from "drizzle-orm";
 import { requireAdmin } from "@/lib/auth";
 import { validarMultiplicador, precioDesdeCosto, leerReglasStock } from "@/lib/reglas-stock";
@@ -34,4 +35,28 @@ export async function configurarProductoStock(id: number, datos: { stockMinimo: 
     });
     refrescar(); return {ok:true,error:""};
   } catch(e) { return {ok:false,error:e instanceof Error ? e.message : "No se pudo guardar."}; }
+}
+
+// Condiciones mayoristas: se leen al abrir el formulario, no con el listado de Stock.
+export async function leerCondicionesMayoristas(id: number): Promise<CondicionesMayorista> {
+  await requireAdmin();
+  if (!Number.isSafeInteger(id)) return SIN_CONDICIONES;
+  const [c] = await db.select().from(productoMayorista).where(eq(productoMayorista.productoId, id)).limit(1);
+  return c ? { escalas: leerEscalas(c.escalas), minimo: c.minimo, unidadesBulto: c.unidadesBulto, soloBulto: c.soloBulto } : SIN_CONDICIONES;
+}
+export async function guardarCondicionesMayoristas(id: number, datos: CondicionesMayorista) {
+  const admin = await requireAdmin();
+  try {
+    const c = validarCondiciones(datos);
+    const [p] = await db.select({ activo: productos.activo, unidadMedida: productos.unidadMedida }).from(productos).where(eq(productos.id, id));
+    if (!p || !p.activo) throw new Error("El producto ya no está disponible.");
+    if (p.unidadMedida !== "kg" && [c.minimo, c.unidadesBulto, ...c.escalas.map(e => e.desde)].some(n => !Number.isInteger(n))) throw new Error("Este producto se vende por unidad: usá cantidades enteras.");
+    const sinDatos = !c.escalas.length && !c.minimo && !c.unidadesBulto;
+    if (sinDatos) await db.delete(productoMayorista).where(eq(productoMayorista.productoId, id));
+    else {
+      const valores = { escalas: JSON.stringify(c.escalas), minimo: c.minimo, unidadesBulto: c.unidadesBulto, soloBulto: c.soloBulto, actualizadoPor: admin.usuario, actualizadoEn: new Date() };
+      await db.insert(productoMayorista).values({ productoId: id, ...valores }).onConflictDoUpdate({ target: productoMayorista.productoId, set: valores });
+    }
+    refrescar(); return { ok: true, error: "" };
+  } catch (e) { return { ok: false, error: e instanceof Error ? e.message : "No se pudo guardar." }; }
 }

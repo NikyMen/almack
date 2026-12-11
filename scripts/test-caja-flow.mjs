@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 if (!/^file:caja-test-[a-f0-9-]+\.db$/.test(process.env.TURSO_DATABASE_URL ?? "")) throw new Error("Usá pnpm test:caja: requiere una base temporal aislada.");
 
 
-const { db, client, sucursales, cajas, productos, stockSucursal, ventas, promociones, cajaSeguridad, cajaExtracciones, cajaIntentos, cambiosPrecio, ventaItems, cajaPerfiles, cajaAlertas, cajaRendiciones, cajaTraspasos, cajaAccesos } = await import('../src/db/index.ts');
+const { db, client, sucursales, cajas, productos, stockSucursal, ventas, promociones, cajaSeguridad, cajaExtracciones, cajaIntentos, cambiosPrecio, ventaItems, cajaPerfiles, cajaAlertas, cajaRendiciones, cajaTraspasos, cajaAccesos, productoMayorista } = await import('../src/db/index.ts');
+const { validarCondiciones, precioMayorista, problemaLinea } = await import('../src/lib/mayorista.ts');
 const { cajaDDL } = await import('../src/db/caja-ddl.ts');
 const { abrirCaja, cerrarCaja, rectificarCierre, rectificarApertura, registrarMotivoCierre, planApertura, procesarCajasVencidas, cajasConAcceso, tieneAccesoCaja, confirmarRendicion, marcarAlertaVista, iniciarTraspaso, recibirTraspaso, cancelarTraspaso, traspasoPendiente, ingresarCambioCerrada, cambiarArqueo, devolverVenta, moverEfectivo, venderEnCaja, resumenCaja, validarMonto, extraerEfectivo, saldoUltimoCierre, cajaAbierta } = await import('../src/lib/caja.ts');
 const { hashClaveAdministrador, verificarClaveAdministrador } = await import('../src/lib/clave-admin.ts');
@@ -23,7 +24,8 @@ INSERT INTO usuarios(id) VALUES (7),(8),(9),(20),(21);
 CREATE TABLE cajas(id INTEGER PRIMARY KEY, sucursal_id INTEGER NOT NULL, numero INTEGER NOT NULL, activa INTEGER NOT NULL DEFAULT 1, perfil_id INTEGER, UNIQUE(sucursal_id, numero));
 CREATE TABLE productos(id INTEGER PRIMARY KEY, sku TEXT, nombre TEXT, descripcion TEXT, categoria TEXT, precio_venta REAL, precio_compra REAL, stock REAL, unidad_medida TEXT NOT NULL DEFAULT 'unidad', activo INTEGER NOT NULL DEFAULT 1, stock_minimo INTEGER, imagen TEXT, publicado INTEGER, descripcion_web TEXT, creado_en INTEGER);
 CREATE TABLE stock_sucursal(id INTEGER PRIMARY KEY, producto_id INTEGER, sucursal_id INTEGER, cantidad INTEGER, UNIQUE(producto_id, sucursal_id));
-CREATE TABLE ventas(id INTEGER PRIMARY KEY, cliente_id INTEGER, sucursal_id INTEGER, caja_turno_id INTEGER, cajero TEXT, total REAL, estado TEXT, canal TEXT, medio_pago TEXT, efectivo_recibido REAL, vuelto REAL, efectivo_antes REAL, efectivo_despues REAL, referencia TEXT, facturada INTEGER, fecha INTEGER);
+CREATE TABLE ventas(id INTEGER PRIMARY KEY, cliente_id INTEGER, sucursal_id INTEGER, caja_turno_id INTEGER, cajero TEXT, total REAL, estado TEXT, canal TEXT, medio_pago TEXT, efectivo_recibido REAL, vuelto REAL, efectivo_antes REAL, efectivo_despues REAL, referencia TEXT, facturada INTEGER, mayorista INTEGER NOT NULL DEFAULT 0, fecha INTEGER);
+CREATE TABLE producto_mayorista(producto_id INTEGER PRIMARY KEY, escalas TEXT NOT NULL DEFAULT '[]', minimo REAL NOT NULL DEFAULT 0, unidades_bulto REAL NOT NULL DEFAULT 0, solo_bulto INTEGER NOT NULL DEFAULT 0, actualizado_por TEXT NOT NULL DEFAULT '', actualizado_en INTEGER);
 CREATE TABLE venta_items(id INTEGER PRIMARY KEY, venta_id INTEGER, producto_id INTEGER, cantidad INTEGER, precio_unit REAL);
 CREATE TABLE venta_devoluciones(id INTEGER PRIMARY KEY, venta_id INTEGER NOT NULL UNIQUE, turno_id INTEGER NOT NULL, motivo TEXT NOT NULL, referencia TEXT NOT NULL DEFAULT '', repuesto_stock INTEGER NOT NULL DEFAULT 1, usuario TEXT NOT NULL, fecha INTEGER);
 CREATE TABLE promociones(id INTEGER PRIMARY KEY, nombre TEXT NOT NULL, tipo TEXT NOT NULL, activa INTEGER NOT NULL DEFAULT 0, porcentaje REAL NOT NULL DEFAULT 0, producto_ids TEXT NOT NULL DEFAULT '[]', precio_fijo REAL, cantidades TEXT NOT NULL DEFAULT '{}', alcance TEXT NOT NULL DEFAULT 'productos', cantidad_combo INTEGER NOT NULL DEFAULT 2, modo TEXT NOT NULL DEFAULT 'continua', fecha_unica TEXT NOT NULL DEFAULT '', mes TEXT NOT NULL DEFAULT '', dias TEXT NOT NULL DEFAULT '[]', dia_semana INTEGER NOT NULL DEFAULT 6, creada_en INTEGER);
@@ -355,7 +357,35 @@ CREATE TABLE cambios_precio(id INTEGER PRIMARY KEY, venta_id INTEGER NOT NULL, s
   await iniciarTraspaso(5,t6.id,'ivo','Ivo',20);
   await assert.rejects(recibirTraspaso(5,t6.id,'zoe','Zoe',20,'{}',21), /No tenés acceso/);
   await recibirTraspaso(5,t6.id,'admin','Admin',20);
-  console.log('Caja: aperturas sin aprobación, fondo fijo, rendiciones, medios, traspasos por perfil, acceso por caja, horarios, cobros y saldos OK.');
+  // Caja mayorista: escalas por cantidad, mínimo por producto, bulto cerrado y compra mínima.
+  assert.throws(() => validarCondiciones({ escalas:[{desde:12,precio:20},{desde:48,precio:21}] }), /precio menor/);
+  assert.throws(() => validarCondiciones({ soloBulto:true }), /unidades trae el bulto/);
+  assert.equal(precioMayorista(25,[{desde:12,precio:20},{desde:48,precio:18}],11),25);
+  assert.equal(precioMayorista(25,[{desde:12,precio:20},{desde:48,precio:18}],12),20);
+  assert.equal(precioMayorista(25,[{desde:12,precio:20},{desde:48,precio:18}],60),18);
+  assert.equal(problemaLinea('X',4,{minimo:6,unidadesBulto:0,soloBulto:false}),'"X" se vende desde 6 en mayorista.');
+  await db.insert(sucursales).values({id:9,nombre:'Mayorista',esMayorista:true,esPuntoVenta:false});
+  const [perfilMayorista] = await db.insert(cajaPerfiles).values({ nombre:'Caja mayorista', config: JSON.stringify(validarConfigCaja({ venta:'mayorista', minimoCompra:200 })) }).returning();
+  await db.insert(cajas).values({ id:90, sucursalId:9, numero:1, perfilId: perfilMayorista.id });
+  await db.insert(productos).values([{id:90,sku:'M1',nombre:'Fideos',precioVenta:25,stock:500},{id:91,sku:'M2',nombre:'Sal',precioVenta:10,stock:500}]);
+  await db.insert(stockSucursal).values([{productoId:90,sucursalId:9,cantidad:500},{productoId:91,sucursalId:9,cantidad:500}]);
+  await db.insert(productoMayorista).values({ productoId:90, escalas: JSON.stringify([{desde:12,precio:20},{desde:48,precio:18}]), minimo:6, unidadesBulto:6, soloBulto:true });
+  await db.insert(promociones).values({ nombre:'Promo minorista', tipo:'seleccionados', activa:true, porcentaje:50, productoIds:'[90,91]' });
+  await abrirCaja(9,'Mia',0,{usuario:'mia',cajaId:90});
+  const vm = {usuario:'mia',cajaId:90};
+  await assert.rejects(venderEnCaja(9,'Mia',[{productoId:90,cantidad:3}],'efectivo',vm), /se vende desde 6/);
+  await assert.rejects(venderEnCaja(9,'Mia',[{productoId:90,cantidad:8}],'efectivo',vm), /bulto cerrado de 6/);
+  await assert.rejects(venderEnCaja(9,'Mia',[{productoId:90,cantidad:6}],'efectivo',vm), /compra mayorista mínima/);
+  await assert.rejects(venderEnCaja(9,'Mia',[{productoId:90,cantidad:12}],'efectivo',{...vm,ajustePrecio:{tipo:'producto',productoId:90,precio:1,actualizarStock:true}}), /escalas/);
+  // 12 x 20 (escala) + 3 x 10 (sin condiciones, precio de venta); la promoción minorista no aplica.
+  const ventaMayorista = await venderEnCaja(9,'Mia',[{productoId:90,cantidad:12},{productoId:91,cantidad:3}],'efectivo',vm);
+  assert.equal(ventaMayorista.total,270);
+  assert.equal(ventaMayorista.mayorista,true);
+  const [filaMayorista] = await db.select().from(ventas).where(eq(ventas.id,ventaMayorista.ventaId));
+  assert.equal(filaMayorista.mayorista,true);
+  assert.deepEqual((await db.select().from(ventaItems).where(eq(ventaItems.ventaId,ventaMayorista.ventaId))).map(i => i.precioUnit).sort((a,b)=>a-b),[10,20]);
+  assert.equal((await venderEnCaja(9,'Mia',[{productoId:90,cantidad:48}],'efectivo',vm)).total,864);
+  console.log('Caja: aperturas sin aprobación, fondo fijo, rendiciones, medios, traspasos por perfil, acceso por caja, horarios, cobros, saldos y venta mayorista OK.');
 } finally {
   client.close();
 }

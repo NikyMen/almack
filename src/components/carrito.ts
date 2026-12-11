@@ -3,14 +3,20 @@
 // Lógica de carrito compartida entre la Caja (POS) y el alta manual de venta.
 // Normalmente valida stock contra lo que ya está cargado.
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Producto } from "@/db/schema";
 import { cantidadValida, redondearCantidad } from "@/lib/cantidades";
 
 export type Linea = { producto: Producto; cantidad: number };
 
-export function useCarrito(productos: Producto[], permitirSinStock = false) {
+// `inicial`: cantidad al agregar un producto nuevo; `paso`: cuánto suma cada
+// agregado posterior. La caja mayorista los usa para mínimos y bultos.
+export type ReglasCantidad = { inicial?: (p: Producto) => number; paso?: (p: Producto) => number };
+
+export function useCarrito(productos: Producto[], permitirSinStock = false, reglas?: ReglasCantidad) {
   const [carrito, setCarrito] = useState<Linea[]>([]);
+  const reglasRef = useRef(reglas);
+  useEffect(() => { reglasRef.current = reglas; }, [reglas]);
   const [error, setError] = useState("");
   useEffect(() => {
     const actualizados = new Map(productos.map(p => [p.id, p]));
@@ -26,12 +32,14 @@ export function useCarrito(productos: Producto[], permitirSinStock = false) {
   const total = carrito.reduce((a, l) => a + l.producto.precioVenta * l.cantidad, 0);
   const unidades = carrito.reduce((a, l) => a + l.cantidad, 0);
 
-  const agregar = useCallback((p: Producto, delta = 1) => {
+  const agregar = useCallback((p: Producto, delta?: number) => {
     setError("");
     setCarrito((prev) => {
       const existe = prev.find((l) => l.producto.id === p.id);
       const actual = existe?.cantidad ?? 0;
-      const siguiente = redondearCantidad(actual + delta);
+      const r = reglasRef.current;
+      const paso = delta ?? (existe ? r?.paso?.(p) : r?.inicial?.(p) ?? r?.paso?.(p)) ?? 1;
+      const siguiente = redondearCantidad(actual + paso);
       if (!permitirSinStock && siguiente > p.stock) {
         setError(`Sin stock suficiente de "${p.nombre}" (quedan ${p.stock}).`);
         return prev;

@@ -37,6 +37,10 @@ export const configCajaSchema = z.object({
   traspaso: z.enum(["doble_conteo", "cerrar_abrir", "sin_conteo"]).default("doble_conteo"),
   olvido: z.enum(["alerta", "bloqueo", "cierre_automatico"]).default("alerta"),
   tolerancia: monto.default(0),
+  // Mayorista: precios por escala de cantidad, mínimos y bultos por producto.
+  venta: z.enum(["minorista", "mayorista"]).default("minorista"),
+  // Monto mínimo de cada venta mayorista; 0 = sin mínimo.
+  minimoCompra: monto.default(0),
 }).superRefine((c, ctx) => {
   const nombres = new Set<string>();
   for (const f of c.franjas) {
@@ -74,6 +78,7 @@ export const ETIQUETAS = {
   traspaso: { doble_conteo: "Doble conteo (saliente y entrante)", cerrar_abrir: "Cerrar y abrir nueva", sin_conteo: "Traspaso sin conteo" },
   olvido: { alerta: "Solo alerta", bloqueo: "Alerta y bloqueo hasta cerrar", cierre_automatico: "Cierre automático sin conteo" },
   medios: { tarjeta: "Tarjeta (cierre de lote)", qr: "QR / billeteras" },
+  venta: { minorista: "Minorista (precio de venta)", mayorista: "Mayorista (escalas, mínimos y bultos)" },
 } as const;
 
 // ---------------------------------------------------------------------------

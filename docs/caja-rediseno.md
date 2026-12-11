@@ -33,6 +33,7 @@ Cada perfil define:
 | Cambio de responsable | Doble conteo (saliente y entrante) / cerrar y abrir nueva / traspaso sin conteo. |
 | Caja olvidada abierta | Solo alerta / alerta y bloqueo hasta cerrar con conteo / cierre automático sin conteo (marcado y alertado). |
 | Tolerancia de diferencia | Monto (ej.: $500). Una diferencia mayor genera alerta. |
+| Tipo de venta | Minorista / mayorista (escalas de precio por cantidad, mínimos y bultos por producto, compra mínima por venta). Ver "Venta mayorista" en `CAJA-PROCEDIMIENTO.md`. |
 
 ## Apertura
 

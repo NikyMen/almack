@@ -2,8 +2,9 @@
 import { Overlay } from "@/components/overlay";
 
 import { ConfigProductoStock, MultiplicadorStock } from "@/components/stock-configuracion";
+import { CondicionesMayoristas } from "@/components/stock-mayorista";
 import { useEffect, useId, useRef, useState, useTransition, type ReactNode } from "react";
-import { Sparkles, Loader2, Plus, Pencil, Trash2, Eye, EyeOff, ScanLine, Store, Settings2, Tag, Ellipsis, CopyCheck, Camera, FileSpreadsheet } from "lucide-react";
+import { Sparkles, Loader2, Plus, Pencil, Trash2, Eye, EyeOff, ScanLine, Store, Settings2, Tag, Ellipsis, CopyCheck, Camera, FileSpreadsheet, Boxes } from "lucide-react";
 import type { Producto, Sucursal } from "@/db/schema";
 import { vaciarStock, cargarProductosDuplicados, buscarCodigoStock } from "@/app/admin/(protected)/stock/actions";
 import { money } from "@/lib/format";
@@ -43,6 +44,7 @@ export function StockManager({
   sucursalActivaId, administrador, multiplicadorGeneral,
 }: { items: ProductoConStock[]; totalProductos: number; totalResultados: number; paginaActual: number; paginas: number; exportarHref: string } & Contexto) {
   const [configurando, setConfigurando] = useState<ProductoConStock | null>(null);
+  const [mayorista, setMayorista] = useState<ProductoConStock | null>(null);
   const [open, setOpen] = useState(false);
   const [vaciando, setVaciando] = useState(false);
   const [controlDuplicados, setControlDuplicados] = useState(false);
@@ -132,6 +134,7 @@ export function StockManager({
       <button className="btn-ghost w-full justify-start" onClick={() => ajustar(p, -1)}>− Quitar 1</button>
       <button className="btn-ghost w-full justify-start" onClick={() => ajustar(p, 1)}>+ Sumar 1</button>
       {administrador && <button className="btn-ghost w-full justify-start" onClick={() => setConfigurando(p)}><Settings2 className="h-4 w-4" /> Precio y alertas</button>}
+      {administrador && <button className="btn-ghost w-full justify-start" onClick={() => setMayorista(p)}><Boxes className="h-4 w-4" /> Condiciones mayoristas</button>}
       <button className="btn-ghost w-full justify-start" onClick={() => setEditando(p)}><Pencil className="h-4 w-4" /> Editar</button>
       <button className="btn-ghost w-full justify-start" onClick={() => startTransition(() => togglePublicado(p.id))}><Store className="h-4 w-4" /> {p.publicado ? "Ocultar de la tienda" : "Publicar en la tienda"}</button>
       <button className="btn-ghost w-full justify-start" onClick={() => startTransition(() => toggleOfertaTienda(p.id))}><Tag className="h-4 w-4" /> Alternar oferta</button>
@@ -234,6 +237,7 @@ export function StockManager({
       {productoEncontrado && <Overlay className="overlay" onClick={() => setProductoEncontrado(null)}><div className="sheet p-5 sm:max-w-md" role="dialog" aria-modal="true" aria-label="Artículo encontrado" onClick={e => e.stopPropagation()}><h2 className="text-lg font-semibold">Artículo encontrado</h2><p className="mt-3 font-semibold">{productoEncontrado.nombre}</p><p className="mt-1 break-all font-mono text-sm text-slate-500">{productoEncontrado.sku}</p><div className="mt-4 grid grid-cols-2 gap-2 text-sm"><p>Stock: <strong>{productoEncontrado.stockLocal}</strong></p><p>En tránsito: <strong>{productoEncontrado.transitoLocal}</strong></p><p>Costo: <strong>{money(productoEncontrado.precioCompra)}</strong></p><p>Venta: <strong>{money(productoEncontrado.precioVenta)}</strong></p></div><div className="mt-5 flex gap-2"><button className="btn-primary" onClick={() => { setEditando(productoEncontrado); setProductoEncontrado(null); }}>Editar artículo</button><button className="btn-ghost" onClick={() => setProductoEncontrado(null)}>Cerrar</button></div></div></Overlay>}
       {coincidencias.length > 1 && <Overlay className="overlay" onClick={() => setCoincidencias([])}><div className="sheet p-5 sm:max-w-md" role="dialog" aria-modal="true" aria-label="Artículos con el mismo código" onClick={e => e.stopPropagation()}><h2 className="text-lg font-semibold">Código duplicado</h2><p className="mt-1 text-sm text-slate-500">{coincidencias.length} artículos comparten este código.</p><div className="mt-4 space-y-2">{coincidencias.map(p => <button key={p.id} className="btn-ghost w-full justify-between text-left" onClick={() => { setProductoEncontrado(p); setCoincidencias([]); }}><span>{p.nombre}</span><span>{p.stockLocal} en stock</span></button>)}</div><button className="btn-ghost mt-4" onClick={() => setCoincidencias([])}>Cerrar</button></div></Overlay>}
       {controlDuplicados && datosDuplicados && <ControlDuplicados key={datosDuplicados.paginaActual} items={datosDuplicados.items} grupos={datosDuplicados.grupos} pagina={datosDuplicados.paginaActual} paginas={datosDuplicados.paginas} cargando={cargandoDuplicados} onPagina={abrirDuplicados} onClose={() => setControlDuplicados(false)} onEdit={p => { setControlDuplicados(false); setEditando(p); }} />}
+      {mayorista && <CondicionesMayoristas producto={mayorista} cerrar={() => setMayorista(null)} />}
       {configurando && <ConfigProductoStock producto={configurando} global={multiplicadorGeneral} cerrar={() => setConfigurando(null)} />}
       {editando && <EditarProducto producto={editando} ctx={ctx} onDone={() => setEditando(null)} />}
 

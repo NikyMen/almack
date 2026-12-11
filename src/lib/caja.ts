@@ -1,9 +1,10 @@
 import { verificarClaveAdministrador } from "./clave-admin";
-import { db, cajas, cajaTurnos, cajaMovimientos, cajaTraspasos, cajaRevisiones, cajaSaldoMovimientos, ventas, ventaItems, ventaDevoluciones, productos, stockSucursal, cajaSeguridad, cajaIntentos, cajaExtracciones, promociones, cambiosPrecio, cajaPerfiles, cajaAlertas, cajaRendiciones, cajaAccesos } from "@/db";
+import { db, cajas, cajaTurnos, cajaMovimientos, cajaTraspasos, cajaRevisiones, cajaSaldoMovimientos, ventas, ventaItems, ventaDevoluciones, productos, stockSucursal, cajaSeguridad, cajaIntentos, cajaExtracciones, promociones, cambiosPrecio, cajaPerfiles, cajaAlertas, cajaRendiciones, cajaAccesos, productoMayorista } from "@/db";
 import { cotizarPromocion } from "@/lib/promociones";
 import { and, eq, or, sql, desc, asc, gt, gte, lt, ne, inArray, isNotNull } from "drizzle-orm";
 import { leerConfigCaja, franjaActual, inicioDelDia, casoAplicable, vencimientoTurno, MEDIOS_DECLARABLES, type ConfigCaja, type MedioDeclarable } from "./caja-config";
 import { cantidadValida, redondearCantidad } from "@/lib/cantidades";
+import { leerEscalas, precioMayorista, problemaLinea, problemaTotal } from "@/lib/mayorista";
 export type CajaTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 // El cliente SQLite embebido comparte conexión; serializamos sus operaciones
 // de caja. En Turso, cada transacción usa el aislamiento del servidor.
@@ -389,17 +390,25 @@ export async function venderEnCaja(sucursalId: number, cajero: string, items: { 
     if (turno.arqueoEn) throw new Error("La caja está en arqueo. No se pueden registrar ventas.");
     exigirEnHorario(turno);
     await exigirAccesoCaja(turno.cajaId, opts?.usuarioId, tx);
+    // El turno conserva el perfil con el que abrió: define si la caja vende mayorista.
+    const configTurno = configDeTurno(turno);
+    const mayorista = configTurno.venta === "mayorista";
+    if (mayorista && ajuste) throw new Error("En la caja mayorista los precios salen de las escalas de cada producto: corregilos en Stock.");
     const lineas: { productoId: number; cantidad: number; precioUnit: number; nombre: string; precioAnterior: number }[] = [];
     let total = 0;
     // Cada consulta es un viaje a Turso: los productos se leen en una sola consulta
     // y el stock total se recalcula una sola vez al final.
     const ids = [...cantidades.keys()];
     const porId = new Map((await tx.select().from(productos).where(inArray(productos.id, ids))).map(p => [p.id, p]));
+    const condiciones = mayorista ? new Map((await tx.select().from(productoMayorista).where(inArray(productoMayorista.productoId, ids))).map(c => [c.productoId, c])) : new Map<number, typeof productoMayorista.$inferSelect>();
     for (const [productoId, cantidad] of cantidades) {
       const p = porId.get(productoId);
       if (!p || !p.activo) throw new Error("Hay un producto que ya no está disponible.");
       if (!cantidadValida(cantidad, p.unidadMedida as "unidad" | "kg")) throw new Error(`Cantidad inválida de "${p.nombre}". Usá unidades enteras o kg con hasta tres decimales.`);
       validarMonto(p.precioVenta);
+      const condicion = condiciones.get(productoId);
+      if (condicion) { const problema = problemaLinea(p.nombre, cantidad, condicion); if (problema) throw new Error(problema); }
+      const precioUnit = condicion ? precioMayorista(p.precioVenta, leerEscalas(condicion.escalas), cantidad) : p.precioVenta;
       const permitirSinStock = opts?.permitirSinStock === true && opts.canal !== "online";
       if (permitirSinStock) {
         await tx.insert(stockSucursal).values({ productoId, sucursalId, cantidad: -cantidad })
@@ -408,12 +417,13 @@ export async function venderEnCaja(sucursalId: number, cajero: string, items: { 
         const r = await tx.update(stockSucursal).set({ cantidad: sql`round(${stockSucursal.cantidad} - ${cantidad}, 3)` }).where(and(eq(stockSucursal.productoId, productoId), eq(stockSucursal.sucursalId, sucursalId), sql`${stockSucursal.cantidad} >= ${cantidad}`));
         if (!r.rowsAffected) throw new Error(`Sin stock suficiente de "${p.nombre}".`);
       }
-      lineas.push({ productoId, cantidad, precioUnit: p.precioVenta, precioAnterior: p.precioVenta, nombre: p.nombre });
-      total += p.precioVenta * cantidad;
+      lineas.push({ productoId, cantidad, precioUnit, precioAnterior: p.precioVenta, nombre: p.nombre });
+      total += precioUnit * cantidad;
     }
     await tx.update(productos).set({ stock: sql`(select coalesce(sum(ss.cantidad),0) from stock_sucursal ss where ss.producto_id = productos.id)` }).where(inArray(productos.id, ids));
     total = redondear(total);
-    const activas = await tx.select().from(promociones).where(eq(promociones.activa, true));
+    // Las promociones son minoristas: la caja mayorista ya cobra con sus escalas.
+    const activas = mayorista ? [] : await tx.select().from(promociones).where(eq(promociones.activa, true));
     const mejor = activas.map(p => cotizarPromocion(p, lineas.map(l => ({ productoId: l.productoId, cantidad: l.cantidad, precio: l.precioUnit })))).filter((q): q is NonNullable<typeof q> => q !== null).sort((a, b) => b.discount - a.discount)[0];
     if (mejor?.discount) total = mejor.total;
     const totalAnterior = total;
@@ -456,6 +466,7 @@ export async function venderEnCaja(sucursalId: number, cajero: string, items: { 
         detalleCambio = JSON.stringify({ destino: "promocion", promocion: nombre, productos: lineas.filter(l => ids.includes(l.productoId)).map(l => ({ id: l.productoId, nombre: l.nombre, cantidad: l.cantidad })) });
       }
     }
+    if (mayorista) { const problema = problemaTotal(total, configTurno.minimoCompra); if (problema) throw new Error(problema); }
     const efectivoRecibido = medioPago === "efectivo" && opts?.efectivoRecibido !== undefined ? opts.efectivoRecibido : null;
     if (efectivoRecibido !== null) {
       validarMonto(efectivoRecibido);
@@ -465,11 +476,11 @@ export async function venderEnCaja(sucursalId: number, cajero: string, items: { 
     const efectivoAntes = (await resumenCaja(turno, tx)).esperado;
     // El cliente entrega efectivo y recibe vuelto: en el cajón queda el importe de la venta.
     const efectivoDespues = redondear(efectivoAntes + (medioPago === "efectivo" ? total : 0));
-    const [venta] = await tx.insert(ventas).values({ sucursalId, cajaTurnoId: turno.id, cajero, total, medioPago, efectivoRecibido, vuelto, efectivoAntes, efectivoDespues, clienteId: opts?.clienteId ?? null, canal: opts?.canal === "online" ? "online" : "local", estado: "completada" }).returning({ id: ventas.id });
+    const [venta] = await tx.insert(ventas).values({ sucursalId, cajaTurnoId: turno.id, cajero, total, medioPago, efectivoRecibido, vuelto, efectivoAntes, efectivoDespues, clienteId: opts?.clienteId ?? null, canal: opts?.canal === "online" ? "online" : "local", estado: "completada", mayorista }).returning({ id: ventas.id });
     await tx.insert(ventaItems).values(lineas.map(l => ({ productoId: l.productoId, cantidad: l.cantidad, precioUnit: l.precioUnit, ventaId: venta.id })));
     if (promoNueva) await tx.insert(promociones).values({ nombre: promoNueva.nombre, tipo: "precio_fijo", activa: true, productoIds: JSON.stringify(promoNueva.ids), cantidades: JSON.stringify(promoNueva.cantidades), precioFijo: promoNueva.precioFijo, alcance: promoNueva.alcance, modo: "continua" });
     if (ajuste && detalleCambio) await tx.insert(cambiosPrecio).values({ ventaId: venta.id, sucursalId, usuario: cajero, medioPago, tipo: ajuste.tipo, detalle: detalleCambio, totalAnterior, totalNuevo: total });
-    return { ventaId: venta.id, total, efectivoRecibido, vuelto, efectivoAntes, efectivoDespues };
+    return { ventaId: venta.id, total, efectivoRecibido, vuelto, efectivoAntes, efectivoDespues, mayorista };
   });
 }
 

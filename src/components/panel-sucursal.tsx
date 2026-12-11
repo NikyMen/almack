@@ -155,7 +155,7 @@ export function PanelSucursal({ locales, cajas, estados, actividad, configCajas,
         : <ConfigCajasLocal localId={actual.id} config={configCajas} />}
     </TarjetaFlotante>}
     <div className="rounded-xl border border-emerald-100 bg-emerald-50 p-4 text-sm text-emerald-950">
-      <strong>Cómo configurar:</strong> tocá un local del mapa y elegí <strong>Más detalles</strong>. Ahí marcá una o varias funciones para cada local, elegí su depósito de abastecimiento y definí cuántas cajas pueden operar. En la pestaña <strong>Cajas</strong> elegí el perfil de cada caja (fondo, cierre, traspasos, horarios y tolerancia) y qué miembros pueden usarla. Un local puede ser depósito y punto de venta a la vez. Cerrá los turnos antes de quitar una caja.
+      <strong>Cómo configurar:</strong> tocá un local del mapa y elegí <strong>Más detalles</strong>. Ahí marcá una o varias funciones para cada local, elegí su depósito de abastecimiento y definí cuántas cajas pueden operar. En la pestaña <strong>Cajas</strong> elegí el perfil de cada caja (fondo, cierre, traspasos, horarios, tolerancia y venta minorista o mayorista) y qué miembros pueden usarla. Un local puede ser depósito y punto de venta a la vez. Cerrá los turnos antes de quitar una caja.
     </div>
   </div>;
 }

@@ -75,6 +75,22 @@ export const tiendaProductoMeta = sqliteTable("tienda_producto_meta", {
   ofertaDelDia: integer("oferta_del_dia", { mode: "boolean" }).notNull().default(false),
 });
 
+// Condiciones de venta en cajas mayoristas. `escalas` es JSON
+// [{ desde, precio }] ordenado por cantidad: se cobra el precio de la escala
+// más alta alcanzada y, por debajo de la primera, el precio de venta.
+// `unidadesBulto` 0 = sin bulto; con `soloBulto` solo se venden bultos cerrados.
+export const productoMayorista = sqliteTable("producto_mayorista", {
+  productoId: integer("producto_id")
+    .primaryKey()
+    .references(() => productos.id),
+  escalas: text("escalas").notNull().default("[]"),
+  minimo: real("minimo").notNull().default(0),
+  unidadesBulto: real("unidades_bulto").notNull().default(0),
+  soloBulto: integer("solo_bulto", { mode: "boolean" }).notNull().default(false),
+  actualizadoPor: text("actualizado_por").notNull().default(""),
+  actualizadoEn: integer("actualizado_en", { mode: "timestamp" }).default(now),
+});
+
 // Desglose del stock disponible por local. `productos.stock` es la suma
 // disponible de la empresa (lo usan la caja y la tienda) y esta tabla
 // dice cuánto de ese total está en cada sucursal. Las dos se escriben juntas
@@ -174,6 +190,8 @@ export const ventas = sqliteTable("ventas", {
   // Id del pago en la pasarela (MercadoPago) para conciliación/idempotencia.
   referencia: text("referencia").notNull().default(""),
   facturada: integer("facturada", { mode: "boolean" }).notNull().default(false),
+  // Cobrada en una caja con perfil mayorista (precios por escala).
+  mayorista: integer("mayorista", { mode: "boolean" }).notNull().default(false),
   fecha: integer("fecha", { mode: "timestamp" }).default(now),
 });
 
@@ -556,6 +574,7 @@ export type StockMovimientoItem = typeof stockMovimientoItems.$inferSelect;
 export type Gasto = typeof gastos.$inferSelect;
 export type Producto = typeof productos.$inferSelect;
 export type TiendaProductoMeta = typeof tiendaProductoMeta.$inferSelect;
+export type ProductoMayorista = typeof productoMayorista.$inferSelect;
 export type TiendaPedido = typeof tiendaPedidos.$inferSelect;
 export type IaConversacion = typeof iaConversaciones.$inferSelect;
 export type IaMensaje = typeof iaMensajes.$inferSelect;
