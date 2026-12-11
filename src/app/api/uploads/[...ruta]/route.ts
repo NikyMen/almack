@@ -3,7 +3,7 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { getUsuarioActual } from "@/lib/auth";
 import { tieneAcceso } from "@/lib/permisos";
-import { db, compras, sucursales } from "@/db";
+import { db, compras, proveedorFormatos, sucursales } from "@/db";
 import { and, eq } from "drizzle-orm";
 
 // Los comprobantes NO viven en /public por dos motivos:
@@ -32,10 +32,13 @@ export async function GET(_req: Request, ctx: { params: Promise<{ ruta: string[]
   }
 
   const { ruta } = await ctx.params;
-  if (ruta.length !== 2 || ruta[0] !== "compras" || !/^[a-zA-Z0-9._-]+$/.test(ruta[1]) || ruta[1].includes("..")) return new NextResponse("Ruta inválida", { status: 400 });
-  const url = `/api/uploads/compras/${ruta[1]}`;
-  const [compra] = await db.select({ id: compras.id }).from(compras).where(and(eq(compras.imagen, url), usuario.rol === "admin" ? undefined : eq(compras.sucursalId, usuario.sucursalId!))).limit(1);
-  if (!compra) return new NextResponse("No encontrado", { status: 404 });
+  if (ruta.length !== 2 || !["compras", "formatos"].includes(ruta[0]) || !/^[a-zA-Z0-9._-]+$/.test(ruta[1]) || ruta[1].includes("..")) return new NextResponse("Ruta inválida", { status: 400 });
+  const url = `/api/uploads/${ruta[0]}/${ruta[1]}`;
+  // Fotos de ejemplo de la base de conocimiento: no son de una sucursal.
+  const [existe] = ruta[0] === "formatos"
+    ? await db.select({ id: proveedorFormatos.id }).from(proveedorFormatos).where(eq(proveedorFormatos.ejemplo, url)).limit(1)
+    : await db.select({ id: compras.id }).from(compras).where(and(eq(compras.imagen, url), usuario.rol === "admin" ? undefined : eq(compras.sucursalId, usuario.sucursalId!))).limit(1);
+  if (!existe) return new NextResponse("No encontrado", { status: 404 });
   const destino = path.join(RAIZ, ...ruta);
   // Defensa contra path traversal: el archivo resuelto tiene que caer dentro
   // de la carpeta de subidas.

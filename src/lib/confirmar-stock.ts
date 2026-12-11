@@ -6,6 +6,7 @@ import { fijarStockEnTx, sumarStockEnTx } from "@/lib/stock";
 import { stockDespues, type ModoStock } from "@/lib/cantidades";
 import { diferenciaCosto, type ImpactoLinea } from "@/lib/precios-stock";
 import { guardarRespaldoStock } from "@/lib/respaldos-stock";
+import { aprenderLineaEnTx } from "@/lib/conocimiento-stock";
 
 export async function confirmarStockEnTransaccion({ compraId, pendientes, sucursalId, usuario, opciones }: {
   compraId: number; pendientes: CompraLinea[]; sucursalId: number | null;
@@ -117,6 +118,8 @@ export async function confirmarStockEnTransaccion({ compraId, pendientes, sucurs
         .update(compraLineas)
         .set({ productoId, aplicado: true, aplicadoEn: ahora })
         .where(eq(compraLineas.id, linea.id));
+      // Base de conocimiento: el renglón del proveedor queda asociado al producto.
+      await aprenderLineaEnTx(tx, compra.proveedorId, linea, productoId, usuario.nombre);
     }
     for (const creado of creados) await tx.insert(compraHistorial).values({ compraId, usuarioId: usuario.id || null,
       usuarioNombre: usuario.nombre, campo: "Producto creado", antes: "", despues: creado });

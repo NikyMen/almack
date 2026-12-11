@@ -294,6 +294,36 @@ export const proveedorFormatos = sqliteTable("proveedor_formatos", {
   separador: text("separador").notNull().default("auto"),
   campos: text("campos").notNull().default("{}"), // campo -> { origen, transformacion }
   notas: text("notas").notNull().default(""),
+  // Base de conocimiento de la carga por foto: texto que se le pasa a la IA al
+  // leer este comprobante y una foto de ejemplo (ruta en /api/uploads/formatos).
+  instrucciones: text("instrucciones").notNull().default(""),
+  ejemplo: text("ejemplo").notNull().default(""),
+  origen: text("origen").notNull().default("manual"), // manual | detectado
+  ultimoUsoEn: integer("ultimo_uso_en", { mode: "timestamp" }),
+  actualizadoEn: integer("actualizado_en", { mode: "timestamp" }).default(now),
+});
+
+// Base de conocimiento de la carga de stock: qué producto es cada renglón que
+// manda un proveedor. Se aprende al confirmar cargas y se edita en
+// /admin/stock/conocimiento. Ver docs/base-conocimiento-stock.md.
+export const stockConocimiento = sqliteTable("stock_conocimiento", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  proveedorId: integer("proveedor_id").notNull().references(() => proveedores.id),
+  // c:<código> o d:<descripción normalizada>; única por proveedor.
+  clave: text("clave").notNull(),
+  codigoOrigen: text("codigo_origen").notNull().default(""),
+  descripcionOrigen: text("descripcion_origen").notNull().default(""),
+  productoId: integer("producto_id").notNull().references(() => productos.id),
+  // Unidades de stock por cada unidad del comprobante (caja x12 → 12).
+  factor: real("factor").notNull().default(1),
+  unidadMedida: text("unidad_medida").notNull().default("unidad"),
+  origen: text("origen").notNull().default("aprendida"), // aprendida | manual
+  activa: integer("activa", { mode: "boolean" }).notNull().default(true),
+  usos: integer("usos").notNull().default(0),
+  ultimoUsoEn: integer("ultimo_uso_en", { mode: "timestamp" }),
+  creadoPor: text("creado_por").notNull().default(""),
+  actualizadoPor: text("actualizado_por").notNull().default(""),
+  creadoEn: integer("creado_en", { mode: "timestamp" }).default(now),
   actualizadoEn: integer("actualizado_en", { mode: "timestamp" }).default(now),
 });
 
@@ -312,6 +342,10 @@ export const compras = sqliteTable("compras", {
   imagen: text("imagen").notNull().default(""),
   // Detalle en texto: se puede escribir a mano o transcribir la imagen con IA
   detalle: text("detalle").notNull().default(""),
+  // Formato de comprobante elegido al iniciar la carga, y el que describió la
+  // IA cuando no había ninguno (JSON), para ofrecer guardarlo.
+  formatoId: integer("formato_id").references(() => proveedorFormatos.id),
+  formatoSugerido: text("formato_sugerido").notNull().default(""),
   fecha: integer("fecha", { mode: "timestamp" }).default(now),
 });
 
@@ -357,6 +391,15 @@ export const compraLineas = sqliteTable("compra_lineas", {
   // Ya se aplicó al stock: la línea queda como historia y no se vuelve a sumar.
   aplicado: integer("aplicado", { mode: "boolean" }).notNull().default(false),
   aplicadoEn: integer("aplicado_en", { mode: "timestamp" }),
+  // Lo que se leyó del comprobante antes de reglas y ediciones: es lo que se
+  // aprende al confirmar. Vacío en renglones a mano o de archivos.
+  descripcionOriginal: text("descripcion_original").notNull().default(""),
+  codigoOriginal: text("codigo_original").notNull().default(""),
+  cantidadOriginal: real("cantidad_original"),
+  precioOriginal: real("precio_original"),
+  // Regla de stock_conocimiento aplicada y unidades por bulto.
+  reglaId: integer("regla_id"),
+  factor: real("factor").notNull().default(1),
   creadoEn: integer("creado_en", { mode: "timestamp" }).default(now),
 });
 

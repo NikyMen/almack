@@ -5,7 +5,7 @@ import { createPortal } from "react-dom";
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import {
   ScanText, Plus, Trash2, Loader2, Search, AlertTriangle, PackagePlus,
-  CheckCircle2, X, Link2, ListChecks, Save, ArrowRight, Upload,
+  CheckCircle2, X, Link2, ListChecks, Save, ArrowRight, Upload, BookOpen, Undo2,
 } from "lucide-react";
 import type { ImpactoLinea } from "@/lib/precios-stock";
 import { money } from "@/lib/format";
@@ -18,6 +18,7 @@ import {
   unificarLineasCompra, cancelarCargaStock, impactosRecepcion, importarArchivoCompra, lineasCompra, leerRemitoCompra, analizarDetalleCompra, agregarLineaCompra,
   actualizarLineaCompra, vincularLineaCompra,
   eliminarLineaCompra, buscarProductosCompra, resumenRecepcion, aplicarRecepcion,
+  quitarReglaLinea, cambiarFactorLinea, formatoSugeridoCompra, guardarFormatoDetectado, descartarFormatoSugerido,
 } from "@/app/admin/(protected)/compras/actions";
 
 type LineaVista = CompraLinea & { multiplicador?: number | null; permitePrecioManual?: boolean };
@@ -40,7 +41,10 @@ export function CompraRecepcion({ compra, onCambio, onCancelar, permitePrecioMan
   const [agregando, setAgregando] = useState(false);
   const [impactos, setImpactos] = useState<ImpactoLinea[]>([]);
   const [resumen, setResumen] = useState<ResumenRecepcion | null>(null);
+  const [sugerido, setSugerido] = useState<Awaited<ReturnType<typeof formatoSugeridoCompra>>>(null);
   const [, startTransition] = useTransition();
+  const revisarFormato = useCallback(async () => { setSugerido(await formatoSugeridoCompra(compra.id)); }, [compra.id]);
+  useEffect(() => { revisarFormato(); }, [revisarFormato]);
 
   const cargar = useCallback(async () => {
     setLineas(await lineasCompra(compra.id));
@@ -78,12 +82,12 @@ export function CompraRecepcion({ compra, onCambio, onCancelar, permitePrecioMan
       return setError(r.error);
     }
 
-    await cargar();
+    await cargar(); await revisarFormato();
     const s = r.sugerencias;
     const extra = s?.proveedor || s?.total
       ? ` En el comprobante dice: ${s.proveedor || "sin proveedor"}${s.total ? ` · total ${money(s.total)}` : ""}.`
       : "";
-    setAviso(`Se leyeron ${r.lineas} renglones. Revisalos antes de cargar al stock.${extra}`);
+    setAviso(`Se leyeron ${r.lineas} renglones${r.porRegla ? `, ${r.porRegla} resueltos por reglas guardadas` : ""}. Revisalos antes de cargar al stock.${extra}`);
   }
 
   async function guardarTodos() {
@@ -186,7 +190,7 @@ export function CompraRecepcion({ compra, onCambio, onCancelar, permitePrecioMan
               if (!modo) { setLeyendo(false); e.target.value = ""; return; }
               const r = await importarArchivoCompra(compra.id, fd, modo);
               if (!r.ok) setError(r.error);
-              else { await cargar(); setAviso(`${r.lineas} productos extraídos. Los saldos negativos se convertirán a 0 al confirmar; los SKU sin coincidencia se crearán como productos nuevos.`); }
+              else { await cargar(); await revisarFormato(); setAviso(`${r.lineas} productos extraídos${r.porRegla ? ` (${r.porRegla} por reglas guardadas)` : ""}. Los saldos negativos se convertirán a 0 al confirmar; los SKU sin coincidencia se crearán como productos nuevos.`); }
             } catch { setError("No se pudo procesar el archivo. Intentá nuevamente."); }
             finally { setLeyendo(false); e.target.value = ""; }
           }} />
@@ -211,6 +215,7 @@ export function CompraRecepcion({ compra, onCambio, onCancelar, permitePrecioMan
 
       {error && <p className="mt-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-600">{error}</p>}
       {aviso && <p className="mt-3 rounded-lg bg-emerald-50 px-3 py-2 text-sm text-emerald-700">{aviso}</p>}
+      {sugerido && <FormatoSugerido compraId={compra.id} sugerido={sugerido} onListo={(mensaje) => { setSugerido(null); if (mensaje) setAviso(mensaje); onCambio(); }} onError={setError} />}
 
       {agregando && (
         <NuevaLinea
@@ -536,6 +541,13 @@ function Fila({
       {modoStock === "fijar" && Number(cantidad) <= 0 && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">{Number(cantidad) < 0 ? `Stock negativo (${cantidad}): la cantidad en stock se pasará a 0 al confirmar la carga.` : "Stock en 0: quedará sin disponibilidad para vender."}</p>}
       {Number(precioUnit) === 0 && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-900">Precio de costo no cargado. Se podrá cargar el stock sin calcular el precio de venta por multiplicador.</p>}
       {repetidas > 1 && <p className="mt-2 rounded-lg bg-amber-50 p-2 text-xs text-amber-800">Este código aparece en {repetidas} renglones. Al continuar se agrupan como un solo producto y se suman sus unidades. Si repetiste la foto, eliminá los renglones de más.</p>}
+      {(linea.reglaId !== null || linea.factor !== 1 || linea.modoStock === "sumar") && <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+        {linea.reglaId !== null && <span className="badge bg-sky-50 text-sky-700" title="Se aplicó una regla de la base de conocimiento"><BookOpen className="mr-1 inline h-3 w-3" />Por regla{linea.factor !== 1 ? ` · bulto ×${linea.factor}` : ""}</span>}
+        {linea.reglaId === null && linea.factor !== 1 && <span className="badge bg-slate-100 text-slate-700">Bulto ×{linea.factor}</span>}
+        {linea.reglaId !== null && linea.descripcionOriginal && <span className="text-slate-500">Leído: “{linea.descripcionOriginal}”{linea.cantidadOriginal != null && linea.factor !== 1 ? ` · ${linea.cantidadOriginal} bultos` : ""}</span>}
+        {linea.reglaId !== null && <button type="button" className="btn-ghost px-2 py-0.5 text-xs" disabled={bloqueado || guardando} onClick={() => startTransition(async () => { const r = await quitarReglaLinea(linea.id); if (!r.ok) return onError(r.error); await onCambio(); })}><Undo2 className="h-3 w-3" /> No aplicar</button>}
+        {linea.modoStock === "sumar" && <Bulto linea={linea} bloqueado={bloqueado || guardando || modificado} onCambio={onCambio} onError={onError} />}
+      </div>}
       <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
         <span className={`badge ${ESTILO_LINEA[estado]}`}>{ETIQUETA_LINEA[estado]}</span>
 
@@ -798,4 +810,47 @@ function ConfirmarCarga({
       </div>
     </Overlay>
   );
+}
+
+// Unidades por bulto del renglón (caja x12 → 12). Se guarda al aplicar y la
+// base de conocimiento lo aprende al confirmar la carga.
+function Bulto({ linea, bloqueado, onCambio, onError }: { linea: LineaVista; bloqueado: boolean; onCambio: () => Promise<void>; onError: (e: string) => void }) {
+  const [abierto, setAbierto] = useState(false);
+  const [valor, setValor] = useState(String(linea.factor));
+  const [guardando, setGuardando] = useState(false);
+  if (!abierto) return <button type="button" className="btn-ghost px-2 py-0.5 text-xs" disabled={bloqueado} title={bloqueado ? "Guardá el registro antes de cambiar el bulto" : undefined} onClick={() => { setValor(String(linea.factor)); setAbierto(true); }}>Unidades por bulto{linea.factor !== 1 ? `: ${linea.factor}` : ""}</button>;
+  return <span className="flex items-center gap-1">
+    <label className="flex items-center gap-1">Unidades por bulto<input className="input w-20 py-1" type="number" min={linea.unidadMedida === "kg" ? 0.001 : 1} step={linea.unidadMedida === "kg" ? "0.001" : "1"} value={valor} onChange={e => setValor(e.target.value)} autoFocus /></label>
+    <button type="button" className="btn-ghost px-2 py-0.5 text-xs" disabled={guardando} onClick={async () => {
+      setGuardando(true);
+      try { const r = await cambiarFactorLinea(linea.id, Number(valor)); if (!r.ok) { onError(r.error); return; } setAbierto(false); await onCambio(); }
+      catch { onError("No se pudieron cambiar las unidades por bulto."); } finally { setGuardando(false); }
+    }}>{guardando ? <Loader2 className="h-3 w-3 animate-spin" /> : "Aplicar"}</button>
+    <button type="button" className="px-1 text-slate-500" aria-label="Cancelar" onClick={() => setAbierto(false)}><X className="h-3 w-3" /></button>
+  </span>;
+}
+
+// El comprobante no tenía formato guardado: la IA lo describió y se ofrece
+// guardarlo en la base de conocimiento del proveedor.
+function FormatoSugerido({ compraId, sugerido, onListo, onError }: { compraId: number; sugerido: NonNullable<Awaited<ReturnType<typeof formatoSugeridoCompra>>>; onListo: (mensaje?: string) => void; onError: (e: string) => void }) {
+  const tipo = { ticket: "Ticket", remito: "Remito", factura: "Factura" }[sugerido.tipo] ?? "Comprobante";
+  const [nombre, setNombre] = useState(`${tipo} ${sugerido.proveedor}`.slice(0, 120));
+  const [instrucciones, setInstrucciones] = useState(sugerido.notas);
+  const [guardando, setGuardando] = useState(false);
+  return <div className="mt-3 rounded-xl border border-sky-200 bg-sky-50 p-4 text-sm">
+    <p className="flex items-center gap-1.5 font-semibold text-sky-900"><BookOpen className="h-4 w-4" /> Formato nuevo de {sugerido.proveedor}: ¿lo guardamos?</p>
+    <p className="mt-1 text-xs text-sky-900/80">La próxima carga de este proveedor lo va a leer con estas indicaciones. {sugerido.descripcion}{sugerido.columnas ? ` Columnas: ${sugerido.columnas}.` : ""}</p>
+    <div className="mt-3 grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+      <label className="text-xs font-medium text-slate-700">Nombre<input className="input mt-1" value={nombre} onChange={e => setNombre(e.target.value)} maxLength={120} /></label>
+      <label className="text-xs font-medium text-slate-700">Indicaciones para la IA<textarea className="input mt-1 min-h-20" value={instrucciones} onChange={e => setInstrucciones(e.target.value)} maxLength={2000} placeholder="Ej.: la descripción ocupa dos renglones; ignorá la columna Bonif." /></label>
+    </div>
+    <div className="mt-3 flex gap-2">
+      <button type="button" className="btn-primary" disabled={guardando} onClick={async () => {
+        setGuardando(true);
+        try { const r = await guardarFormatoDetectado(compraId, { nombre, instrucciones }); if (!r.ok) { onError(r.error); return; } onListo(`Formato “${nombre}” guardado. Se usará en las próximas cargas de este proveedor.`); }
+        catch { onError("No se pudo guardar el formato."); } finally { setGuardando(false); }
+      }}>{guardando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />} Guardar formato</button>
+      <button type="button" className="btn-ghost" disabled={guardando} onClick={async () => { await descartarFormatoSugerido(compraId); onListo(); }}>Ahora no</button>
+    </div>
+  </div>;
 }

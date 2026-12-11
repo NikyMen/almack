@@ -1,12 +1,12 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { vistaPreviaReversion, revertirCargaStock, type LineaReversion, type DecisionReversion } from "@/app/admin/(protected)/compras/revertir-stock";
 import Link from "next/link";
-import { PackagePlus, Loader2 } from "lucide-react";
+import { PackagePlus, Loader2, BookOpen } from "lucide-react";
 import type { Compra, Sucursal } from "@/db/schema";
-import { crearCargaStock } from "@/app/admin/(protected)/compras/actions";
+import { crearCargaStock, buscarProveedoresCarga, formatosCarga } from "@/app/admin/(protected)/compras/actions";
 import { CompraRecepcion } from "@/components/compra-recepcion";
 
 export function CargaStock({ sucursales, activaId, borradores, cargas, permiteCompras = false, permitePrecioManual = false }: { permiteCompras?: boolean; permitePrecioManual?: boolean; sucursales: Sucursal[]; activaId: number | null; borradores: Compra[]; cargas: Compra[] }) {
@@ -52,6 +52,7 @@ export function CargaStock({ sucursales, activaId, borradores, cargas, permiteCo
     <div className="flex flex-wrap items-center gap-3 text-sm">
       {permiteCompras && <Link className="btn-ghost" href="/admin/compras/diferencias-precios">Diferencias de precios</Link>}
       {permiteCompras && <Link className="btn-ghost" href="/admin/compras?vista=historial">Ver compras e historial</Link>}
+      {permiteCompras && <Link className="btn-ghost" href="/admin/stock/conocimiento"><BookOpen className="h-4 w-4" /> Base de conocimiento</Link>}
     </div>
     <div className="grid gap-3 text-sm sm:grid-cols-3">
       {["1 · Subí el comprobante", "2 · Corregí y revisá el impacto", "3 · Confirmá stock y precios"].map(t => <div key={t} className="rounded-xl border border-slate-200 bg-white p-4 font-medium">{t}</div>)}
@@ -64,7 +65,7 @@ export function CargaStock({ sucursales, activaId, borradores, cargas, permiteCo
       }}>
         <h2 className="mb-4 text-lg font-semibold">Nueva entrada de mercadería</h2>
         <div className="grid gap-4 sm:grid-cols-2">
-          <label className="text-sm">Proveedor<input name="proveedor" className="input mt-1" required placeholder="Nombre del proveedor" /></label>
+          <ProveedorYFormato />
           <label className="text-sm">Sucursal de destino<select name="sucursalId" className="input mt-1" defaultValue={activaId ?? ""} disabled={activaId !== null} required><option value="" disabled>Elegí dónde ingresa</option>{sucursales.map(s => <option key={s.id} value={s.id}>{s.nombre}</option>)}</select></label>
         </div>
         {error && <p className="mt-3 text-sm text-rose-600" role="alert">{error}</p>}
@@ -102,5 +103,66 @@ export function CargaStock({ sucursales, activaId, borradores, cargas, permiteCo
       <div className="mb-4 flex items-center justify-between gap-3"><h2 className="font-semibold">Carga #{compra.id} · {compra.proveedor} · {sucursales.find(s => s.id === compra.sucursalId)?.nombre}</h2><button className="btn-ghost" onClick={() => setCompra(null)}>Otra carga</button></div>
       <CompraRecepcion key={compra.id} compra={compra} onCambio={() => router.refresh()} onCancelar={() => setCompra(null)} permitePrecioManual={permitePrecioManual} />
     </div>}
+  </div>;
+}
+
+type ProveedorOpcion = { id: number; nombre: string; cuit: string };
+type FormatoOpcion = { id: number; nombre: string; tipoArchivo: string };
+
+// Proveedor de la lista (o uno nuevo) y su formato de comprobante: con eso se
+// aplican las reglas y formatos de la base de conocimiento al leer la foto.
+function ProveedorYFormato() {
+  const [texto, setTexto] = useState("");
+  const [opciones, setOpciones] = useState<ProveedorOpcion[]>([]);
+  const [elegido, setElegido] = useState<ProveedorOpcion | null>(null);
+  const [nuevo, setNuevo] = useState(false);
+  const [formatos, setFormatos] = useState<FormatoOpcion[] | null>(null);
+  const [formatoId, setFormatoId] = useState("");
+  const [buscando, setBuscando] = useState(false);
+
+  useEffect(() => {
+    if (elegido || nuevo) return;
+    let vigente = true;
+    const t = window.setTimeout(async () => {
+      setBuscando(true);
+      try { const r = await buscarProveedoresCarga(texto); if (vigente) setOpciones(r); }
+      finally { if (vigente) setBuscando(false); }
+    }, 200);
+    return () => { vigente = false; window.clearTimeout(t); };
+  }, [texto, elegido, nuevo]);
+
+  useEffect(() => {
+    if (!elegido) { setFormatos(null); setFormatoId(""); return; }
+    let vigente = true;
+    formatosCarga(elegido.id).then(f => { if (!vigente) return; setFormatos(f); setFormatoId(f[0] ? String(f[0].id) : ""); });
+    return () => { vigente = false; };
+  }, [elegido]);
+
+  const exacto = opciones.some(o => o.nombre.trim().toLowerCase() === texto.trim().toLowerCase());
+  if (elegido || nuevo) return <>
+    <div className="text-sm">Proveedor
+      <div className="input mt-1 flex items-center justify-between gap-2">
+        <span className="truncate">{elegido ? elegido.nombre : <>{texto.trim()} <span className="text-xs text-violet-700">(nuevo)</span></>}</span>
+        <button type="button" className="text-xs underline" onClick={() => { setElegido(null); setNuevo(false); }}>Cambiar</button>
+      </div>
+      {elegido ? <input type="hidden" name="proveedorId" value={elegido.id} /> : <input type="hidden" name="proveedorNuevo" value={texto.trim()} />}
+    </div>
+    <label className="text-sm sm:col-span-2">Formato del comprobante
+      <select name="formatoId" className="input mt-1" value={formatoId} onChange={e => setFormatoId(e.target.value)} disabled={elegido !== null && formatos === null}>
+        {formatos?.map(f => <option key={f.id} value={f.id}>{f.nombre}</option>)}
+        <option value="">Sin formato: leer y ofrecer guardarlo</option>
+      </select>
+      <span className="mt-1 block text-xs text-slate-500">{elegido === null ? "Proveedor nuevo: al leer el primer comprobante se ofrece guardar su formato." : formatos === null ? "Buscando formatos…" : formatos.length ? "Se usan las indicaciones del formato y las reglas aprendidas de este proveedor." : "Este proveedor todavía no tiene formatos guardados. Igual se aplican sus reglas."}</span>
+    </label>
+  </>;
+  return <div className="relative text-sm">
+    <label htmlFor="buscar-proveedor">Proveedor</label>
+    <input id="buscar-proveedor" className="input mt-1" value={texto} onChange={e => setTexto(e.target.value)} placeholder="Buscar proveedor" autoComplete="off" required />
+    <div className="mt-1 max-h-56 overflow-y-auto rounded-lg border border-slate-200 bg-white">
+      {buscando && !opciones.length && <p className="p-2 text-xs text-slate-500">Buscando…</p>}
+      {opciones.map(o => <button key={o.id} type="button" className="block w-full px-3 py-2 text-left hover:bg-slate-50" onClick={() => setElegido(o)}>{o.nombre}{o.cuit && <span className="ml-2 text-xs text-slate-500">{o.cuit}</span>}</button>)}
+      {texto.trim() && !exacto && <button type="button" className="block w-full px-3 py-2 text-left text-violet-700 hover:bg-violet-50" onClick={() => setNuevo(true)}>+ Crear proveedor «{texto.trim()}»</button>}
+      {!buscando && !opciones.length && !texto.trim() && <p className="p-2 text-xs text-slate-500">No hay proveedores cargados. Escribí el nombre para crear uno.</p>}
+    </div>
   </div>;
 }

@@ -1,7 +1,7 @@
 import ExcelJS from "exceljs";
 import mammoth from "mammoth";
 import { parse } from "csv-parse/sync";
-import { leerRemitoImagen, leerRemitoTexto } from "@/lib/ai";
+import { leerRemitoImagen, leerRemitoTexto, type FormatoDetectado, type OpcionesLectura } from "@/lib/ai";
 import { normalizar, type LecturaRemito } from "@/lib/recepcion";
 
 export function numeroDocumento(valor: string): number {
@@ -44,13 +44,15 @@ export function leerTablaStock(filas: string[][]): LecturaRemito {
   return { proveedor: "", total: items.reduce((s, i) => s + i.cantidad * i.precioUnit, 0), items, omitidos: 0 };
 }
 
-export async function extraerDocumentoStock(archivo: File): Promise<LecturaRemito> {
+// `porIA` distingue los comprobantes leídos por la IA (foto, DOCX, TXT), a los
+// que se aplica la base de conocimiento, de las planillas con columnas fijas.
+export async function extraerDocumentoStock(archivo: File, opciones?: OpcionesLectura): Promise<LecturaRemito & { formato?: FormatoDetectado; porIA?: boolean }> {
   if (!archivo.size || archivo.size > 8 * 1024 * 1024) throw new Error("El archivo debe pesar hasta 8 MB.");
   const buffer = Buffer.from(await archivo.arrayBuffer());
   const ext = archivo.name.split(".").pop()?.toLowerCase();
   if (["jpg", "jpeg", "png", "webp", "gif"].includes(ext ?? "")) {
     const mediaType = ext === "jpg" || ext === "jpeg" ? "image/jpeg" : `image/${ext}`;
-    return leerRemitoImagen({ base64: buffer.toString("base64"), mediaType: mediaType as "image/jpeg" | "image/png" | "image/webp" | "image/gif" });
+    return { ...await leerRemitoImagen({ base64: buffer.toString("base64"), mediaType: mediaType as "image/jpeg" | "image/png" | "image/webp" | "image/gif" }, opciones), porIA: true };
   }
   if (ext === "xlsx") {
     const workbook = new ExcelJS.Workbook();
@@ -70,7 +72,7 @@ export async function extraerDocumentoStock(archivo: File): Promise<LecturaRemit
   if (ext === "docx" || ext === "txt") {
     const texto = ext === "docx" ? (await mammoth.extractRawText({ buffer })).value : buffer.toString("utf8");
     if (!texto.trim() || texto.length > 12000) throw new Error("El documento debe tener texto y no superar 12.000 caracteres.");
-    return leerRemitoTexto(texto);
+    return { ...await leerRemitoTexto(texto, opciones), porIA: true };
   }
   throw new Error("Formato no soportado. Usá una foto, XLSX, CSV, TSV, DOCX o TXT. Convertí XLS y DOC a formatos actuales.");
 }
