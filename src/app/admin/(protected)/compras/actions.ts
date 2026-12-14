@@ -8,7 +8,7 @@ import { extraerDocumentoStock } from "@/lib/documento-stock";
 import { randomBytes } from "node:crypto";
 import { mkdir, writeFile, readFile, unlink, copyFile } from "node:fs/promises";
 import path from "node:path";
-import { and, asc, desc, eq, isNull, lt, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db } from "@/db";
 import {
@@ -28,6 +28,8 @@ import {
   transcribirImagen,
   leerRemitoImagen,
   leerRemitoTexto,
+  identificarComprobante,
+  type CandidatoFormato,
   type ImagenEntrada,
   type FormatoDetectado,
   type OpcionesLectura,
@@ -998,7 +1000,7 @@ export async function importarArchivoCompra(compraId: number, formData: FormData
 }
 
 export async function crearCargaStock(formData: FormData) {
-  await requireCargaStock();
+  const usuario = await requireCargaStock();
   const { lista, activaId } = await getContextoSucursal();
   const sucursalId = activaId ?? Number(formData.get("sucursalId"));
   if (!lista.some(s => s.id === sucursalId)) return { ok: false as const, error: "Elegí una sucursal de destino activa." };
@@ -1022,9 +1024,76 @@ export async function crearCargaStock(formData: FormData) {
     if (!f) return { ok: false as const, error: "Ese formato no es de este proveedor." };
     formatoId = f.id;
   }
-  const [compra] = await db.insert(compras).values({ proveedor: prov.nombre, proveedorId: prov.id, formatoId, sucursalId, estado: "falta_controlar" }).returning();
+  // Foto del comprobante subida al iniciar (opcional). Se valida antes de crear
+  // la carga para no dejar un borrador a medias si el archivo no sirve.
+  const imagen = formData.get("imagen");
+  const conImagen = imagen instanceof File && imagen.size > 0;
+  if (conImagen) { const invalida = errorImagen(imagen); if (invalida) return { ok: false as const, error: invalida }; }
+  // Transcripción ya hecha al identificar: evita leer la misma foto dos veces.
+  const detalle = conImagen ? String(formData.get("detalle") ?? "").trim().slice(0, 60_000) : "";
+  let [compra] = await db.insert(compras).values({ proveedor: prov.nombre, proveedorId: prov.id, formatoId, sucursalId, estado: "falta_controlar", detalle }).returning();
+  if (conImagen) {
+    await guardarImagenCompra(compra, imagen, usuario);
+    compra = (await getCompra(compra.id)) ?? compra;
+  }
   revalidatePath("/admin/compras");
   return { ok: true as const, compra };
+}
+
+function errorImagen(archivo: FormDataEntryValue | null): string | null {
+  if (!(archivo instanceof File) || archivo.size === 0) return "Elegí una foto del comprobante.";
+  if (archivo.size > MAX_BYTES) return "La imagen no puede superar los 8 MB.";
+  if (!TIPOS[archivo.type]) return "Formato no soportado. Usá JPG, PNG, WEBP o GIF.";
+  return null;
+}
+
+/**
+ * Lee la foto antes de crear la carga y propone proveedor y formato: primero
+ * por CUIT exacto del emisor, después pidiéndole a la IA que elija entre los
+ * formatos de comprobante guardados. No crea nada; quien carga confirma o
+ * cambia la propuesta.
+ */
+export async function identificarComprobanteCarga(formData: FormData) {
+  await requireCargaStock();
+  const archivo = formData.get("imagen");
+  const invalida = errorImagen(archivo);
+  if (invalida || !(archivo instanceof File)) return { ok: false as const, error: invalida ?? "Elegí una foto del comprobante." };
+
+  let texto: string;
+  try {
+    texto = await transcribirImagen({ base64: Buffer.from(await archivo.arrayBuffer()).toString("base64"), mediaType: TIPOS[archivo.type] });
+  } catch (e) { return { ok: false as const, error: (e as Error).message }; }
+
+  const cuits = [...new Set([...texto.matchAll(/\b(\d{2})[-\s.]?(\d{8})[-\s.]?(\d)\b/g)].map(m => m[1] + m[2] + m[3]))].slice(0, 10);
+  const cuitNormalizado = sql<string>`replace(replace(replace(${proveedores.cuit}, '-', ''), ' ', ''), '.', '')`;
+  const porCuit = cuits.length
+    ? await db.select({ id: proveedores.id, nombre: proveedores.nombre, cuit: proveedores.cuit }).from(proveedores)
+      .where(and(eq(proveedores.activo, true), inArray(cuitNormalizado, cuits))).limit(2)
+    : [];
+
+  const filas = await db.select({ formato: proveedorFormatos, proveedor: proveedores.nombre, cuit: proveedores.cuit }).from(proveedorFormatos)
+    .innerJoin(proveedores, eq(proveedores.id, proveedorFormatos.proveedorId))
+    .where(and(eq(proveedores.activo, true), eq(proveedorFormatos.clase, "comprobante")))
+    .orderBy(sql`${proveedorFormatos.ultimoUsoEn} is null`, desc(proveedorFormatos.ultimoUsoEn)).limit(100);
+  const candidatos: CandidatoFormato[] = filas.map(f => ({
+    formatoId: f.formato.id, proveedorId: f.formato.proveedorId, proveedor: f.proveedor, cuit: f.cuit, nombre: f.formato.nombre,
+    pistas: [f.formato.instrucciones, f.formato.notas].join(" ").replace(/\s+/g, " ").trim().slice(0, 300),
+  }));
+
+  // Si la IA falla igual sirve lo que se encontró por CUIT y la transcripción.
+  let ia: Awaited<ReturnType<typeof identificarComprobante>> = { formatoId: null, proveedorId: null, emisor: "", cuit: "" };
+  try { ia = await identificarComprobante(texto, candidatos); } catch { /* queda la elección manual */ }
+
+  // El CUIT exacto manda sobre lo que proponga la IA (salvo que haya dos iguales).
+  const proveedorId = porCuit.length === 1 ? porCuit[0].id : ia.proveedorId;
+  let proveedor: { id: number; nombre: string; cuit: string } | null = null;
+  if (proveedorId !== null) {
+    proveedor = porCuit.find(p => p.id === proveedorId)
+      ?? (await db.select({ id: proveedores.id, nombre: proveedores.nombre, cuit: proveedores.cuit }).from(proveedores).where(and(eq(proveedores.id, proveedorId), eq(proveedores.activo, true))).limit(1))[0]
+      ?? null;
+  }
+  const formatoId = proveedor && candidatos.some(c => c.formatoId === ia.formatoId && c.proveedorId === proveedor.id) ? ia.formatoId : null;
+  return { ok: true as const, proveedor, formatoId, emisor: ia.emisor, cuit: ia.cuit || (cuits[0] ?? ""), texto };
 }
 
 /** Buscador de proveedores al iniciar una carga (sin traer la lista entera). */

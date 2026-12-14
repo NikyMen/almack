@@ -29,7 +29,7 @@ type Modo = "reemplazar" | "agregar";
  * cargar al stock. Todo lo de esta pantalla es reversible; lo único que no lo
  * es está detrás del botón "Cargar al stock", que siempre pide confirmación.
  */
-export function CompraRecepcion({ compra, onCambio, onCancelar, permitePrecioManual = false }: { compra: Compra; onCambio: () => void; onCancelar?: () => void; permitePrecioManual?: boolean }) {
+export function CompraRecepcion({ compra, onCambio, onCancelar, permitePrecioManual = false, leerAlAbrir = false }: { compra: Compra; onCambio: () => void; onCancelar?: () => void; permitePrecioManual?: boolean; leerAlAbrir?: boolean }) {
   const [lineas, setLineas] = useState<LineaVista[] | null>(null);
   const [error, setError] = useState("");
   const [aviso, setAviso] = useState("");
@@ -89,6 +89,15 @@ export function CompraRecepcion({ compra, onCambio, onCancelar, permitePrecioMan
       : "";
     setAviso(`Se leyeron ${r.lineas} renglones${r.porRegla ? `, ${r.porRegla} resueltos por reglas guardadas` : ""}. Revisalos antes de cargar al stock.${extra}`);
   }
+
+  // Carga recién creada con la foto del comprobante: se leen los productos sin
+  // otro clic. Si la foto ya se transcribió al identificar, se usa ese texto.
+  const leidaAlAbrir = useRef(false);
+  useEffect(() => {
+    if (!leerAlAbrir || leidaAlAbrir.current) return;
+    leidaAlAbrir.current = true;
+    leer(compra.detalle.trim() ? "detalle" : "imagen");
+  }, [leerAlAbrir]);
 
   async function guardarTodos() {
     setGuardandoTodos(true); setError(""); setAviso("");

@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import { vistaPreviaReversion, revertirCargaStock, type LineaReversion, type DecisionReversion } from "@/app/admin/(protected)/compras/revertir-stock";
 import Link from "next/link";
-import { PackagePlus, Loader2, BookOpen } from "lucide-react";
+import { PackagePlus, Loader2, BookOpen, Camera, X } from "lucide-react";
 import type { Compra, Sucursal } from "@/db/schema";
-import { crearCargaStock, buscarProveedoresCarga, formatosCarga } from "@/app/admin/(protected)/compras/actions";
+import { crearCargaStock, buscarProveedoresCarga, formatosCarga, identificarComprobanteCarga } from "@/app/admin/(protected)/compras/actions";
 import { CompraRecepcion } from "@/components/compra-recepcion";
 
 export function CargaStock({ sucursales, activaId, borradores, cargas, permiteCompras = false, permitePrecioManual = false }: { permiteCompras?: boolean; permitePrecioManual?: boolean; sucursales: Sucursal[]; activaId: number | null; borradores: Compra[]; cargas: Compra[] }) {
@@ -47,6 +47,28 @@ export function CargaStock({ sucursales, activaId, borradores, cargas, permiteCo
   const [compra, setCompra] = useState<Compra | null>(null);
   const [error, setError] = useState("");
   const [creando, setCreando] = useState(false);
+  const [leerAlAbrir, setLeerAlAbrir] = useState(false);
+  const fotoRef = useRef<HTMLInputElement>(null);
+  const [foto, setFoto] = useState<string>("");
+  const [identificando, setIdentificando] = useState(false);
+  const [identificacion, setIdentificacion] = useState<Identificacion | null>(null);
+  const [errorFoto, setErrorFoto] = useState("");
+  async function identificar(archivo: File | undefined) {
+    setIdentificacion(null); setErrorFoto(""); setFoto(archivo?.name ?? "");
+    if (!archivo) return;
+    const fd = new FormData(); fd.set("imagen", archivo);
+    setIdentificando(true);
+    try {
+      const r = await identificarComprobanteCarga(fd);
+      if (r.ok) setIdentificacion({ ...r, n: Date.now() });
+      else setErrorFoto(r.error);
+    } catch { setErrorFoto("No se pudo leer la foto. Podés elegir el proveedor a mano."); }
+    finally { setIdentificando(false); }
+  }
+  function quitarFoto() {
+    if (fotoRef.current) fotoRef.current.value = "";
+    setFoto(""); setIdentificacion(null); setErrorFoto("");
+  }
   const negativos = reversion?.lineas.filter(l => l.quedaria < 0) ?? [];
   return <div className="space-y-5">
     <div className="flex flex-wrap items-center gap-3 text-sm">
@@ -60,16 +82,33 @@ export function CargaStock({ sucursales, activaId, borradores, cargas, permiteCo
     {!compra ? <>
       <form className="rounded-xl border border-slate-200 bg-white p-5" onSubmit={async e => {
         e.preventDefault(); const fd = new FormData(e.currentTarget); setCreando(true); setError("");
-        try { const r = await crearCargaStock(fd); if (r.ok) setCompra(r.compra); else setError(r.error); }
+        try { const r = await crearCargaStock(fd); if (r.ok) { setLeerAlAbrir(Boolean(r.compra.imagen)); setCompra(r.compra); quitarFoto(); } else setError(r.error); }
         catch { setError("No se pudo iniciar la carga."); } finally { setCreando(false); }
       }}>
         <h2 className="mb-4 text-lg font-semibold">Nueva entrada de mercadería</h2>
+        <div className="mb-4 rounded-lg border border-dashed border-slate-300 p-4 text-sm">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="btn-ghost cursor-pointer">
+              {identificando ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
+              {foto ? "Cambiar foto" : "Subir foto del comprobante"}
+              <input ref={fotoRef} type="file" name="imagen" className="sr-only" accept=".jpg,.jpeg,.png,.webp,.gif" capture="environment" disabled={identificando || creando} onChange={e => identificar(e.target.files?.[0])} />
+            </label>
+            {foto && <span className="flex items-center gap-1 text-slate-600"><span className="max-w-56 truncate">{foto}</span><button type="button" className="rounded p-1 hover:bg-slate-100" aria-label="Quitar foto" disabled={identificando} onClick={quitarFoto}><X className="h-3.5 w-3.5" /></button></span>}
+          </div>
+          {identificacion && <input type="hidden" name="detalle" value={identificacion.texto} />}
+          <p className="mt-2 text-xs text-slate-500" role="status">{identificando ? "Leyendo la foto e identificando el proveedor…"
+            : identificacion ? (identificacion.proveedor
+              ? `Reconocido: ${identificacion.proveedor.nombre}${identificacion.formatoId ? " con un formato guardado" : ", sin un formato guardado que coincida"}. Revisalo abajo antes de iniciar.`
+              : `No se reconoció el proveedor${identificacion.emisor ? ` (en el comprobante dice «${identificacion.emisor}»${identificacion.cuit ? `, CUIT ${identificacion.cuit}` : ""})` : ""}. Elegilo o crealo abajo.`)
+            : "Opcional: con la foto se identifica el proveedor y su formato, y se leen los productos al iniciar."}</p>
+          {errorFoto && <p className="mt-2 text-xs text-rose-600" role="alert">{errorFoto}</p>}
+        </div>
         <div className="grid gap-4 sm:grid-cols-2">
-          <ProveedorYFormato />
+          <ProveedorYFormato sugerencia={identificacion} />
           <label className="text-sm">Sucursal de destino<select name="sucursalId" className="input mt-1" defaultValue={activaId ?? ""} disabled={activaId !== null} required><option value="" disabled>Elegí dónde ingresa</option>{sucursales.map(s => <option key={s.id} value={s.id}>{s.nombre}</option>)}</select></label>
         </div>
         {error && <p className="mt-3 text-sm text-rose-600" role="alert">{error}</p>}
-        <button className="btn-primary mt-4" disabled={creando || !sucursales.length}>{creando ? <Loader2 className="h-4 w-4 animate-spin" /> : <PackagePlus className="h-4 w-4" />} Iniciar carga</button>
+        <button className="btn-primary mt-4" disabled={creando || identificando || !sucursales.length}>{creando ? <Loader2 className="h-4 w-4 animate-spin" /> : <PackagePlus className="h-4 w-4" />} Iniciar carga</button>
       </form>
       {cargas.length > 0 && <div className="rounded-xl border border-slate-200 bg-white p-5">
         <h2 className="font-semibold">Revertir una carga ya aplicada</h2>
@@ -98,20 +137,21 @@ export function CargaStock({ sucursales, activaId, borradores, cargas, permiteCo
         <div className="mt-4 flex gap-2"><button className="btn-primary" disabled={revirtiendo} onClick={revertir}>{revirtiendo ? "Revirtiendo…" : "Confirmar reversión"}</button><button className="btn-ghost" onClick={() => setReversion(null)}>Cancelar</button></div>
       </div>}
       {!reversion && errorReversion && <p role="alert" className="text-sm text-rose-600">{errorReversion}</p>}
-      {borradores.length > 0 && <div className="rounded-xl border border-slate-200 bg-white p-5"><h2 className="font-semibold">Retomar una carga pendiente</h2><div className="mt-3 flex flex-wrap gap-2">{borradores.map(c => <button className="btn-ghost" key={c.id} onClick={() => setCompra(c)}>#{c.id} · {c.proveedor}</button>)}</div></div>}
+      {borradores.length > 0 && <div className="rounded-xl border border-slate-200 bg-white p-5"><h2 className="font-semibold">Retomar una carga pendiente</h2><div className="mt-3 flex flex-wrap gap-2">{borradores.map(c => <button className="btn-ghost" key={c.id} onClick={() => { setLeerAlAbrir(false); setCompra(c); }}>#{c.id} · {c.proveedor}</button>)}</div></div>}
     </> : <div className="rounded-xl bg-white p-4">
       <div className="mb-4 flex items-center justify-between gap-3"><h2 className="font-semibold">Carga #{compra.id} · {compra.proveedor} · {sucursales.find(s => s.id === compra.sucursalId)?.nombre}</h2><button className="btn-ghost" onClick={() => setCompra(null)}>Otra carga</button></div>
-      <CompraRecepcion key={compra.id} compra={compra} onCambio={() => router.refresh()} onCancelar={() => setCompra(null)} permitePrecioManual={permitePrecioManual} />
+      <CompraRecepcion key={compra.id} compra={compra} leerAlAbrir={leerAlAbrir} onCambio={() => router.refresh()} onCancelar={() => setCompra(null)} permitePrecioManual={permitePrecioManual} />
     </div>}
   </div>;
 }
 
 type ProveedorOpcion = { id: number; nombre: string; cuit: string };
 type FormatoOpcion = { id: number; nombre: string; tipoArchivo: string };
+type Identificacion = { proveedor: ProveedorOpcion | null; formatoId: number | null; emisor: string; cuit: string; texto: string; n: number };
 
 // Proveedor de la lista (o uno nuevo) y su formato de comprobante: con eso se
 // aplican las reglas y formatos de la base de conocimiento al leer la foto.
-function ProveedorYFormato() {
+function ProveedorYFormato({ sugerencia }: { sugerencia: Identificacion | null }) {
   const [texto, setTexto] = useState("");
   const [opciones, setOpciones] = useState<ProveedorOpcion[]>([]);
   const [elegido, setElegido] = useState<ProveedorOpcion | null>(null);
@@ -119,6 +159,20 @@ function ProveedorYFormato() {
   const [formatos, setFormatos] = useState<FormatoOpcion[] | null>(null);
   const [formatoId, setFormatoId] = useState("");
   const [buscando, setBuscando] = useState(false);
+  // undefined: sin preferencia (último usado); null: ningún formato coincidió.
+  const formatoPreferido = useRef<number | null | undefined>(undefined);
+
+  // Lo que se reconoció en la foto: proveedor y formato elegidos, o el nombre
+  // leído en el buscador para elegirlo o crearlo a mano.
+  const aplicada = useRef(0);
+  useEffect(() => {
+    if (!sugerencia || aplicada.current === sugerencia.n) return;
+    aplicada.current = sugerencia.n;
+    formatoPreferido.current = sugerencia.formatoId;
+    setNuevo(false);
+    if (sugerencia.proveedor) { setElegido(sugerencia.proveedor); setTexto(sugerencia.proveedor.nombre); }
+    else { setElegido(null); setTexto(sugerencia.emisor); }
+  }, [sugerencia]);
 
   useEffect(() => {
     if (elegido || nuevo) return;
@@ -134,7 +188,13 @@ function ProveedorYFormato() {
   useEffect(() => {
     if (!elegido) { setFormatos(null); setFormatoId(""); return; }
     let vigente = true;
-    formatosCarga(elegido.id).then(f => { if (!vigente) return; setFormatos(f); setFormatoId(f[0] ? String(f[0].id) : ""); });
+    formatosCarga(elegido.id).then(f => {
+      if (!vigente) return;
+      const pref = formatoPreferido.current;
+      formatoPreferido.current = undefined;
+      const elegidoFormato = pref === undefined ? f[0] : f.find(x => x.id === pref);
+      setFormatos(f); setFormatoId(elegidoFormato ? String(elegidoFormato.id) : "");
+    });
     return () => { vigente = false; };
   }, [elegido]);
 
