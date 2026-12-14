@@ -311,8 +311,8 @@ function numero(v: unknown): number {
 // Formato guardado en la base de conocimiento. Lo escribe el personal del
 // comercio, así que va en el mensaje de sistema; el comprobante sigue siendo
 // solo datos.
-export type ContextoFormato = { proveedor: string; nombre: string; campos: Record<string, { origen?: string } | undefined>; instrucciones: string; notas: string };
-export type FormatoDetectado = { tipo: string; descripcion: string; columnas: string; notas: string };
+export type ContextoFormato = { proveedor: string; nombre: string; campos: Record<string, { origen?: string } | undefined>; instrucciones: string; notas: string; codigoProveedor?: boolean };
+export type FormatoDetectado = { tipo: string; descripcion: string; columnas: string; notas: string; codigos?: "proveedor" | "barras" | "" };
 export type OpcionesLectura = { formato?: ContextoFormato | null; describirFormato?: boolean };
 
 const ETIQUETAS_CAMPO: Record<string, string> = { proveedor: "Proveedor", fecha: "Fecha", numero: "Número de comprobante", total: "Total", codigo: "Código", nombre: "Descripción del producto", cantidad: "Cantidad", precio: "Precio unitario" };
@@ -326,13 +326,15 @@ function instruccionesFormato(opciones?: OpcionesLectura): string {
     if (ubicaciones.length) extra += `\nDónde está cada dato:\n${ubicaciones.join("\n")}`;
     if (f.instrucciones.trim()) extra += `\nIndicaciones para leerlo:\n${f.instrucciones.trim()}`;
     if (f.notas.trim()) extra += `\nNotas:\n${f.notas.trim()}`;
+    if (f.codigoProveedor) extra += `\nLa columna de código de este comprobante es un código interno del proveedor, no el código de barras de los productos. Copialo igual en "codigo" tal como figura; el sistema lo usa solo para reconocer el renglón.`;
     extra += "\nSeguí estas indicaciones del comercio cuando no contradigan las reglas anteriores.";
   }
   if (opciones?.describirFormato) {
     extra += `\n\nAdemás, agregá al JSON la clave "formato" describiendo el comprobante para reconocerlo la próxima vez:
-"formato":{"tipo":"ticket|remito|factura|otro","descripcion":"","columnas":"","notas":""}
+"formato":{"tipo":"ticket|remito|factura|otro","descripcion":"","columnas":"","notas":"","codigos":"proveedor|barras|ninguno"}
 - "descripcion": una frase con cómo es (encabezado, quién lo emite).
 - "columnas": las columnas de los renglones en orden, separadas por " | ".
+- "codigos": "barras" si el código de los renglones es un código de barras (EAN de 8 a 14 dígitos), "proveedor" si es un código interno del proveedor (corto o propio de su sistema), "ninguno" si no hay códigos.
 - "notas": particularidades útiles para leerlo (si los precios incluyen IVA, bonificaciones, renglones en dos líneas, unidades por bulto). Sin datos de este comprobante en particular.`;
   }
   return INSTRUCCIONES_REMITO + extra;
@@ -343,7 +345,8 @@ function parseFormato(v: unknown): FormatoDetectado | undefined {
   const o = v as Record<string, unknown>;
   const txt = (x: unknown, n: number) => String(x ?? "").trim().slice(0, n);
   const tipo = ["ticket", "remito", "factura", "otro"].includes(txt(o.tipo, 20).toLowerCase()) ? txt(o.tipo, 20).toLowerCase() : "otro";
-  const formato = { tipo, descripcion: txt(o.descripcion, 300), columnas: txt(o.columnas, 300), notas: txt(o.notas, 800) };
+  const codigos = txt(o.codigos, 20).toLowerCase();
+  const formato = { tipo, descripcion: txt(o.descripcion, 300), columnas: txt(o.columnas, 300), notas: txt(o.notas, 800), codigos: codigos === "proveedor" || codigos === "barras" ? codigos as "proveedor" | "barras" : "" as const };
   return formato.descripcion || formato.columnas || formato.notas ? formato : undefined;
 }
 

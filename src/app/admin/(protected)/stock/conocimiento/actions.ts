@@ -97,7 +97,8 @@ export async function guardarFormatoComprobante(fd: FormData) {
   }
   const valores = {
     proveedorId: prov.id, nombre, clase: "comprobante", tipoArchivo: anterior?.tipoArchivo ?? "imagen",
-    instrucciones: texto(fd.get("instrucciones"), 2000), notas: texto(fd.get("notas"), 2000), ejemplo, actualizadoEn: new Date(),
+    instrucciones: texto(fd.get("instrucciones"), 2000), notas: texto(fd.get("notas"), 2000), ejemplo,
+    codigoProveedor: fd.get("codigoProveedor") === "1", actualizadoEn: new Date(),
   };
   if (anterior) await db.update(proveedorFormatos).set(valores).where(eq(proveedorFormatos.id, anterior.id));
   else await db.insert(proveedorFormatos).values({ ...valores, origen: "manual" });

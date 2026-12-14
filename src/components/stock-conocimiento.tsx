@@ -148,6 +148,11 @@ function Formatos({ formatos, proveedores, proveedorFiltro, total }: { formatos:
         <label>Nombre<input name="nombre" className="input mt-1" defaultValue={actual?.nombre ?? ""} required maxLength={120} placeholder="Ej.: Remito Distribuidora Sur" /></label>
       </div>
       <label className="block">Indicaciones para la IA<textarea name="instrucciones" className="input mt-1 min-h-24" defaultValue={actual?.instrucciones ?? ""} maxLength={2000} placeholder="Ej.: la descripción ocupa dos renglones; ignorá la columna Bonif.; el costo es la columna Neto sin IVA." /></label>
+      <label className="flex items-start gap-2 rounded-lg border border-slate-200 bg-white p-3">
+        <input type="checkbox" name="codigoProveedor" value="1" className="mt-0.5" defaultChecked={actual?.codigoProveedor ?? false} />
+        <span><span className="font-medium">Los códigos de este comprobante son internos del proveedor</span>
+          <span className="block text-xs text-slate-500">No son el código de barras de tus productos: se reconoce cada renglón por nombre (y por las reglas aprendidas), el renglón muestra el SKU de tu stock y nunca se usan como SKU de un producto nuevo.</span></span>
+      </label>
       <label className="block">Descripción del comprobante<textarea name="notas" className="input mt-1 min-h-16" defaultValue={actual?.notas ?? ""} maxLength={2000} placeholder="Cómo reconocerlo: encabezado, columnas…" /></label>
       <div className="flex flex-wrap items-end gap-4">
         <label>Foto de ejemplo<input name="ejemplo" type="file" accept=".jpg,.jpeg,.png,.webp,.gif" className="mt-1 block text-xs" /></label>
@@ -159,7 +164,7 @@ function Formatos({ formatos, proveedores, proveedorFiltro, total }: { formatos:
       <div className="grid gap-3 lg:grid-cols-2">{formatos.map(f => <article key={f.id} className="flex gap-3 rounded-xl border border-slate-200 p-3">
         {f.ejemplo ? <a href={f.ejemplo} target="_blank" rel="noreferrer" className="shrink-0">{/* eslint-disable-next-line @next/next/no-img-element */}<img src={f.ejemplo} alt={`Ejemplo de ${f.nombre}`} className="h-24 w-20 rounded-lg border object-cover" loading="lazy" /></a> : <div className="flex h-24 w-20 shrink-0 items-center justify-center rounded-lg border border-dashed text-slate-300"><FileImage className="h-6 w-6" /></div>}
         <div className="min-w-0 flex-1 text-sm">
-          <p className="font-medium">{f.nombre} <span className="ml-1 rounded bg-slate-100 px-2 py-0.5 text-xs">{f.proveedor}</span>{f.origen === "detectado" && <span className="ml-1 rounded bg-sky-50 px-2 py-0.5 text-xs text-sky-700">detectado</span>}</p>
+          <p className="font-medium">{f.nombre} <span className="ml-1 rounded bg-slate-100 px-2 py-0.5 text-xs">{f.proveedor}</span>{f.origen === "detectado" && <span className="ml-1 rounded bg-sky-50 px-2 py-0.5 text-xs text-sky-700">detectado</span>}{f.codigoProveedor && <span className="ml-1 rounded bg-amber-50 px-2 py-0.5 text-xs text-amber-800">códigos del proveedor</span>}</p>
           <p className="mt-1 line-clamp-3 whitespace-pre-line text-xs text-slate-600">{f.instrucciones || "Sin indicaciones para la IA."}</p>
           <p className="mt-1 text-xs text-slate-500">{f.ultimoUsoEn ? `Usado ${fechaHora(new Date(f.ultimoUsoEn))}` : "Sin usar"}{f.actualizadoEn ? ` · modificado ${fechaHora(new Date(f.actualizadoEn))}` : ""}</p>
           <div className="mt-2 flex gap-2">

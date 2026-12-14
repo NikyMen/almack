@@ -46,6 +46,7 @@ import {
   clasificarItems,
   reclasificar,
   type LineaClasificada,
+  type OpcionesClasificacion,
 } from "@/lib/matching";
 import type { UsuarioActual } from "@/lib/permisos";
 
@@ -407,11 +408,18 @@ async function opcionesLectura(compra: Compra): Promise<OpcionesLectura> {
     if (f) {
       let campos: Record<string, { origen?: string } | undefined> = {};
       try { campos = JSON.parse(f.formato.campos || "{}"); } catch { /* formato viejo sin campos */ }
-      return { formato: { proveedor: f.proveedor, nombre: f.formato.nombre, campos, instrucciones: f.formato.instrucciones, notas: f.formato.notas } };
+      return { formato: { proveedor: f.proveedor, nombre: f.formato.nombre, campos, instrucciones: f.formato.instrucciones, notas: f.formato.notas, codigoProveedor: f.formato.codigoProveedor } };
     }
   }
   // Sin formato guardado se pide la descripción para ofrecer guardarlo.
   return { describirFormato: compra.proveedorId !== null };
+}
+
+/** Cómo comparar lo leído con el stock según el formato de la carga. */
+async function opcionesClasificacion(compra: Pick<Compra, "formatoId">): Promise<OpcionesClasificacion> {
+  if (compra.formatoId === null) return {};
+  const [f] = await db.select({ codigoProveedor: proveedorFormatos.codigoProveedor }).from(proveedorFormatos).where(eq(proveedorFormatos.id, compra.formatoId)).limit(1);
+  return { codigoProveedor: f?.codigoProveedor ?? false };
 }
 
 /** Después de leer: marca el formato como usado o guarda el sugerido. */
@@ -465,7 +473,7 @@ export async function guardarFormatoDetectado(compraId: number, datos: { nombre:
   const [formato] = await db.insert(proveedorFormatos).values({
     proveedorId: compra.proveedorId, nombre, clase: "comprobante", tipoArchivo: "imagen",
     campos: "{}", notas: notas.slice(0, 2000), instrucciones: String(datos.instrucciones ?? "").trim().slice(0, 2000),
-    ejemplo, origen: "detectado", ultimoUsoEn: new Date(), actualizadoEn: new Date(),
+    ejemplo, origen: "detectado", codigoProveedor: sugerido?.codigos === "proveedor", ultimoUsoEn: new Date(), actualizadoEn: new Date(),
   }).returning({ id: proveedorFormatos.id });
   await db.update(compras).set({ formatoId: formato.id, formatoSugerido: "" }).where(eq(compras.id, compraId));
   await anotar(compraId, usuario, "Formato guardado", `${nombre} (${compra.proveedor})`);
@@ -485,11 +493,12 @@ export async function quitarReglaLinea(lineaId: number) {
     cantidad: linea.cantidadOriginal ?? linea.cantidad, precioUnit: linea.precioOriginal ?? linea.precioUnit,
     modoStock: linea.modoStock as ModoStock, unidadMedida: "unidad" as const,
   };
-  const item = await reclasificar(leido);
+  const compra = await getCompra(linea.compraId);
+  const item = await reclasificar(leido, compra ? await opcionesClasificacion(compra) : {});
   // Igual que al leer: un producto nuevo trae el precio sugerido por el multiplicador.
   const precioVenta = linea.precioVentaExplicito ? linea.precioVenta : item.estado === "nuevo" ? precioDesdeCosto(leido.precioUnit, (await leerReglasStock()).multiplicador ?? 2) : 0;
   await db.update(compraLineas).set({
-    ...leido, precioVenta, unidadMedida: item.unidadMedida ?? "unidad", productoId: item.productoId, estado: item.estado,
+    ...leido, codigo: item.codigo, precioVenta, unidadMedida: item.unidadMedida ?? "unidad", productoId: item.productoId, estado: item.estado,
     candidatos: JSON.stringify(item.candidatos), confirmado: false, reglaId: null, factor: 1,
   }).where(eq(compraLineas.id, lineaId));
   return { ok: true as const };
@@ -550,7 +559,7 @@ export async function leerRemitoCompra(compraId: number, modo?: "reemplazar" | "
     return { ok: false as const, error: "No se reconoció ningún renglón de mercadería en la foto." };
   }
 
-  const items = await clasificarConReglas(lectura.items, compra.proveedorId);
+  const items = await clasificarConReglas(lectura.items, compra.proveedorId, await opcionesClasificacion(compra));
   await guardarLectura(compraId, items, modo);
   await registrarFormato(compra, lectura.formato);
   await anotar(compraId, usuario, "Lectura del remito", resumenLectura(items));
@@ -605,7 +614,7 @@ export async function analizarDetalleCompra(
     return { ok: false as const, error: "No se reconoció ningún renglón de mercadería en el detalle." };
   }
 
-  const items = await clasificarConReglas(lectura.items, compra.proveedorId);
+  const items = await clasificarConReglas(lectura.items, compra.proveedorId, await opcionesClasificacion(compra));
   await guardarLectura(compraId, items, modo);
   await registrarFormato(compra, lectura.formato);
   await anotar(compraId, usuario, "Lectura del detalle", resumenLectura(items));
@@ -759,6 +768,9 @@ export async function vincularLineaCompra(lineaId: number, productoId: number | 
       .update(compraLineas)
       .set({
         productoId,
+        // El renglón muestra el SKU del producto elegido; el código que vino
+        // del proveedor queda en codigoOriginal para aprender la regla.
+        codigo: p.sku,
         estado: "match",
         confirmado: true,
         // Elegido a mano: ya no es lo que decía la regla (al confirmar se corrige).
@@ -771,10 +783,14 @@ export async function vincularLineaCompra(lineaId: number, productoId: number | 
     return { ok: true as const };
   }
 
-  // La creación se revisa en la confirmación general de la carga.
+  // La creación se revisa en la confirmación general de la carga. Un código
+  // interno del proveedor no puede ser el SKU del producto nuevo.
+  const compra = await getCompra(linea.compraId);
+  const { codigoProveedor } = compra ? await opcionesClasificacion(compra) : {};
+  const codigo = codigoProveedor ? "" : linea.codigoOriginal || linea.codigo;
   await db
     .update(compraLineas)
-    .set({ productoId: null, estado: "nuevo", confirmado: false, reglaId: null })
+    .set({ productoId: null, codigo, estado: "nuevo", confirmado: false, reglaId: null })
     .where(eq(compraLineas.id, lineaId));
   return { ok: true as const };
 }
@@ -986,7 +1002,7 @@ export async function importarArchivoCompra(compraId: number, formData: FormData
     if (!lectura.items.length || lectura.items.length > 1000) throw new Error("Se permiten entre 1 y 1000 productos por archivo.");
     // Las planillas tienen columnas fijas: la base de conocimiento es para lo
     // que interpreta la IA (foto, DOCX, TXT).
-    const items = lectura.porIA ? await clasificarConReglas(lectura.items, compra.proveedorId) : await clasificarItems(lectura.items);
+    const items = lectura.porIA ? await clasificarConReglas(lectura.items, compra.proveedorId, await opcionesClasificacion(compra)) : await clasificarItems(lectura.items);
     await guardarLectura(compraId, items, modo);
     if (lectura.porIA) {
       await registrarFormato(compra, lectura.formato);

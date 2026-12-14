@@ -7,7 +7,7 @@ import { db, productos, stockConocimiento } from "@/db";
 import type { CompraLinea } from "@/db/schema";
 import { cantidadValida, redondearCantidad } from "@/lib/cantidades";
 import { normalizar, type ItemRemito } from "@/lib/recepcion";
-import { clasificarItems, type LineaClasificada } from "@/lib/matching";
+import { clasificarItems, type LineaClasificada, type OpcionesClasificacion } from "@/lib/matching";
 import type { StockExecutor } from "@/lib/reglas-stock";
 
 export type Regla = typeof stockConocimiento.$inferSelect;
@@ -47,7 +47,7 @@ export type LineaConRegla = LineaClasificada & {
  * una regla activa del proveedor quedan vinculados a su producto (con bulto y
  * unidad); el resto pasa por el matching de siempre.
  */
-export async function clasificarConReglas(items: ItemRemito[], proveedorId: number | null): Promise<LineaConRegla[]> {
+export async function clasificarConReglas(items: ItemRemito[], proveedorId: number | null, opciones: OpcionesClasificacion = {}): Promise<LineaConRegla[]> {
   const claves = items.map(it => claveRenglon(it.codigo, it.descripcion));
   const reglas = new Map<string, Regla & { productoNombre: string; productoSku: string }>();
   const buscadas = [...new Set(claves.filter((c): c is string => Boolean(c)))];
@@ -62,7 +62,7 @@ export async function clasificarConReglas(items: ItemRemito[], proveedorId: numb
   // Las descripciones solo valen si el renglón no trae código: un código
   // distinto es otro artículo aunque se llame parecido.
   const sinRegla = items.filter((_, i) => !(claves[i] && reglas.has(claves[i]!)));
-  const clasificados = await clasificarItems(sinRegla);
+  const clasificados = await clasificarItems(sinRegla, opciones);
   let k = 0;
   return items.map((it, i) => {
     const original = { descripcionOriginal: it.descripcion, codigoOriginal: it.codigo, cantidadOriginal: it.cantidad, precioOriginal: it.precioUnit };
@@ -70,7 +70,8 @@ export async function clasificarConReglas(items: ItemRemito[], proveedorId: numb
     if (!regla) return { ...clasificados[k++], ...original, reglaId: null, factor: 1 };
     const { cantidad, precioUnit } = aplicarFactor(it.cantidad, it.precioUnit, regla.factor);
     return {
-      ...it, ...original, cantidad, precioUnit,
+      // El renglón muestra el SKU del producto del stock; lo leído queda en *Original.
+      ...it, ...original, codigo: regla.productoSku, cantidad, precioUnit,
       unidadMedida: regla.unidadMedida === "kg" ? "kg" : "unidad",
       productoId: regla.productoId, estado: "match" as const,
       candidatos: [{ id: regla.productoId, nombre: regla.productoNombre, sku: regla.productoSku, score: 1 }],

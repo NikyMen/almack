@@ -32,7 +32,19 @@ function candidato(p: Producto, score: number): Candidato {
  * sin código compara por nombre. Cuando la cosa está pareja devuelve "duda" y los
  * candidatos para que se elija a mano.
  */
-export function clasificarItem(item: ItemRemito, catalogo: Producto[]): LineaClasificada {
+export type OpcionesClasificacion = {
+  /** El código del renglón es interno del proveedor: se compara solo por nombre. */
+  codigoProveedor?: boolean;
+};
+
+export function clasificarItem(item: ItemRemito, catalogo: Producto[], opciones: OpcionesClasificacion = {}): LineaClasificada {
+  if (opciones.codigoProveedor) {
+    // El código queda guardado aparte (codigoOriginal) para las reglas del
+    // proveedor; el del renglón pasa a ser el SKU del producto elegido.
+    const porNombre = clasificarItem({ ...item, codigo: "" }, catalogo);
+    const elegido = porNombre.productoId !== null ? catalogo.find(p => p.id === porNombre.productoId) : undefined;
+    return { ...porNombre, codigo: elegido?.sku ?? "" };
+  }
   const codigo = item.codigo.trim();
   if (codigo) {
     const porCodigo = catalogo.find((p) => p.sku.trim() === codigo);
@@ -69,15 +81,15 @@ export function clasificarItem(item: ItemRemito, catalogo: Producto[]): LineaCla
   };
 }
 
-export async function clasificarItems(items: ItemRemito[]): Promise<LineaClasificada[]> {
+export async function clasificarItems(items: ItemRemito[], opciones: OpcionesClasificacion = {}): Promise<LineaClasificada[]> {
   const catalogo = await db.select().from(productos).where(eq(productos.activo, true));
-  return items.map((it) => clasificarItem(it, catalogo));
+  return items.map((it) => clasificarItem(it, catalogo, opciones));
 }
 
 /** Reclasifica una descripción suelta (cuando se edita una línea a mano). */
-export async function reclasificar(item: ItemRemito): Promise<LineaClasificada> {
+export async function reclasificar(item: ItemRemito, opciones: OpcionesClasificacion = {}): Promise<LineaClasificada> {
   const catalogo = await db.select().from(productos).where(eq(productos.activo, true));
-  return clasificarItem(item, catalogo);
+  return clasificarItem(item, catalogo, opciones);
 }
 
 /** Buscador del selector de producto del borrador. */

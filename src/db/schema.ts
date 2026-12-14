@@ -317,6 +317,9 @@ export const proveedorFormatos = sqliteTable("proveedor_formatos", {
   instrucciones: text("instrucciones").notNull().default(""),
   ejemplo: text("ejemplo").notNull().default(""),
   origen: text("origen").notNull().default("manual"), // manual | detectado
+  // El código de los renglones es interno del proveedor (no el SKU / código de
+  // barras de los productos): no se busca por SKU ni se usa como SKU nuevo.
+  codigoProveedor: integer("codigo_proveedor", { mode: "boolean" }).notNull().default(false),
   ultimoUsoEn: integer("ultimo_uso_en", { mode: "timestamp" }),
   actualizadoEn: integer("actualizado_en", { mode: "timestamp" }).default(now),
 });

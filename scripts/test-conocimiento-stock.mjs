@@ -145,7 +145,32 @@ try {
   assert.equal(conFormato.items.length, 1);
   const detectado = await leerRemitoTexto("1 Cola 10", { describirFormato: true });
   assert.match(sistema, /"formato":\{/); assert.doesNotMatch(sistema, /FORMATO CONOCIDO/);
-  assert.deepEqual(detectado.formato, { tipo: "remito", descripcion: "Remito con logo azul", columnas: "Cant | Detalle | Neto", notas: "Precios sin IVA" });
+  assert.deepEqual(detectado.formato, { tipo: "remito", descripcion: "Remito con logo azul", columnas: "Cant | Detalle | Neto", notas: "Precios sin IVA", codigos: "" });
 } finally { globalThis.fetch = originalFetch; }
+
+// Códigos internos del proveedor (p. ej. 02162 en una factura de mayorista).
+{
+  const [fideos] = await db.insert(productos).values({ sku: "7791595000461", nombre: "Fideos Galletti 10x400g", precioCompra: 1000, precioVenta: 1500 }).returning();
+  await db.insert(productos).values({ sku: "577", nombre: "Detergente Magistral Limón 300 ml", precioCompra: 1, precioVenta: 2 });
+  const renglon = { descripcion: "FIDEOS GALLETTI 10X400G", codigo: "02162", cantidad: 1, precioUnit: 11500 };
+  // Sin la opción, un código que no es SKU se toma como producto nuevo.
+  let c = await clasificarConReglas([renglon], provA.id);
+  assert.equal(c[0].estado, "nuevo");
+  // Con la opción se reconoce por nombre, el renglón muestra el SKU del stock
+  // y el código del proveedor queda guardado para la regla.
+  c = await clasificarConReglas([renglon], provA.id, { codigoProveedor: true });
+  assert.equal(c[0].productoId, fideos.id);
+  assert.equal(c[0].codigo, "7791595000461");
+  assert.equal(c[0].codigoOriginal, "02162");
+  assert.equal(claveRenglon(c[0].codigoOriginal, c[0].descripcionOriginal), "c:02162");
+  // Un código del proveedor que coincide con el SKU de otro producto no lo vincula.
+  c = await clasificarConReglas([{ ...renglon, codigo: "577" }], provA.id, { codigoProveedor: true });
+  assert.equal(c[0].productoId, fideos.id);
+  // Sin parecido por nombre queda nuevo y sin código: nunca se usa como SKU.
+  c = await clasificarConReglas([{ descripcion: "QUESO CREMOSO 1 KG", codigo: "5890", cantidad: 1, precioUnit: 5699 }], provA.id, { codigoProveedor: true });
+  assert.equal(c[0].estado, "nuevo");
+  assert.equal(c[0].codigo, "");
+  assert.equal(c[0].codigoOriginal, "5890");
+}
 
 console.log("Base de conocimiento: reglas por proveedor, bultos, aprendizaje, correcciones y formatos correctos.");

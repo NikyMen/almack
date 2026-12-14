@@ -423,6 +423,7 @@ const alters = [
   `ALTER TABLE proveedor_formatos ADD COLUMN ejemplo TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE proveedor_formatos ADD COLUMN origen TEXT NOT NULL DEFAULT 'manual'`,
   `ALTER TABLE proveedor_formatos ADD COLUMN ultimo_uso_en INTEGER`,
+  `ALTER TABLE proveedor_formatos ADD COLUMN codigo_proveedor INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE compra_lineas ADD COLUMN descripcion_original TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE compra_lineas ADD COLUMN codigo_original TEXT NOT NULL DEFAULT ''`,
   `ALTER TABLE compra_lineas ADD COLUMN cantidad_original REAL`,
