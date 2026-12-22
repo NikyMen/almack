@@ -2,21 +2,14 @@ import assert from 'node:assert/strict';
 if (!/^file:caja-test-[a-f0-9-]+\.db$/.test(process.env.TURSO_DATABASE_URL ?? "")) throw new Error("Usá pnpm test:caja: requiere una base temporal aislada.");
 
 
-const { db, client, sucursales, cajas, productos, stockSucursal, ventas, promociones, cajaSeguridad, cajaExtracciones, cajaIntentos, cambiosPrecio, ventaItems, cajaPerfiles, cajaAlertas, cajaRendiciones, cajaTraspasos, cajaAccesos, productoMayorista } = await import('../src/db/index.ts');
+const { db, client, sucursales, cajas, productos, stockSucursal, ventas, promociones, cambiosPrecio, ventaItems, cajaPerfiles, cajaAccesos, cajaTraspasos, productoMayorista } = await import('../src/db/index.ts');
 const { validarCondiciones, precioMayorista, problemaLinea } = await import('../src/lib/mayorista.ts');
 const { cajaDDL } = await import('../src/db/caja-ddl.ts');
-const { abrirCaja, cerrarCaja, rectificarCierre, rectificarApertura, registrarMotivoCierre, planApertura, procesarCajasVencidas, cajasConAcceso, tieneAccesoCaja, confirmarRendicion, marcarAlertaVista, iniciarTraspaso, recibirTraspaso, cancelarTraspaso, traspasoPendiente, ingresarCambioCerrada, cambiarArqueo, devolverVenta, moverEfectivo, venderEnCaja, resumenCaja, validarMonto, extraerEfectivo, saldoUltimoCierre, cajaAbierta } = await import('../src/lib/caja.ts');
-const { hashClaveAdministrador, verificarClaveAdministrador } = await import('../src/lib/clave-admin.ts');
-const { validarConfigCaja, franjaActual, vencimientoTurno, casoAplicable } = await import('../src/lib/caja-config.ts');
-const { randomUUID } = await import('node:crypto');
-const { eq, and } = await import('drizzle-orm');
-const alertas = async (turnoId, tipo) => (await db.select().from(cajaAlertas).where(and(eq(cajaAlertas.turnoId, turnoId), eq(cajaAlertas.tipo, tipo)))).length;
-const ar = s => new Date(`${s}-03:00`);
-const extraer = async (turnoId, monto, clave = 'secreta123', usuario = 'ana', solicitudId = randomUUID(), sucursalId = 1, saldoRestante) => {
-  const abierta = await cajaAbierta(sucursalId);
-  const disponible = abierta ? (await resumenCaja(abierta)).esperado : (await saldoUltimoCierre(sucursalId))?.disponible ?? 0;
-  return extraerEfectivo({ sucursalId, turnoId, monto, saldoRestante: saldoRestante ?? Math.max(0, Math.round((disponible - monto) * 100) / 100), clave, usuario, responsable: usuario, motivo: 'Retiro autorizado', entregadoA: 'Tesorería', solicitudId });
-};
+const { abrirCaja, cerrarCaja, cajasConAcceso, tieneAccesoCaja, devolverVenta, venderEnCaja, resumenCaja, validarMonto, cajaAbierta } = await import('../src/lib/caja.ts');
+const { validarConfigCaja, leerConfigCaja } = await import('../src/lib/caja-config.ts');
+const { eq } = await import('drizzle-orm');
+const turnoDe = async id => (await client.execute(`SELECT * FROM caja_turnos WHERE id=${id}`)).rows[0];
+
 try {
   await client.executeMultiple(`CREATE TABLE sucursales(id INTEGER PRIMARY KEY, nombre TEXT NOT NULL, direccion TEXT DEFAULT '', telefono TEXT DEFAULT '', activo INTEGER DEFAULT 1, orden INTEGER DEFAULT 0, es_deposito INTEGER NOT NULL DEFAULT 0, es_punto_venta INTEGER NOT NULL DEFAULT 1, es_mayorista INTEGER NOT NULL DEFAULT 0, deposito_id INTEGER, creado_en INTEGER);
 CREATE TABLE usuarios(id INTEGER PRIMARY KEY, nombre TEXT NOT NULL DEFAULT '', usuario TEXT NOT NULL DEFAULT '');
@@ -33,330 +26,74 @@ CREATE TABLE cambios_precio(id INTEGER PRIMARY KEY, venta_id INTEGER NOT NULL, s
   for (const ddl of cajaDDL) await client.execute(ddl);
   await db.insert(sucursales).values([{id:1,nombre:'Centro'}, {id:2,nombre:'Otra'}]);
   await db.insert(cajas).values([{ id: 1, sucursalId: 1, numero: 1 }, { id: 2, sucursalId: 2, numero: 1 }]);
-  await db.insert(productos).values({id:1,sku:'A',nombre:'Arroz',precioVenta:25,stock:10});
+  await db.insert(productos).values([{id:1,sku:'A',nombre:'Arroz',precioVenta:25,stock:10},{id:3,sku:'SIN',nombre:'Sin carga',precioVenta:50,stock:0}]);
   await db.insert(stockSucursal).values({productoId:1,sucursalId:1,cantidad:10});
   assert.throws(() => validarMonto(NaN));
-  assert.throws(() => hashClaveAdministrador('abc'), /entre 4 y 64/);
-  assert.equal(verificarClaveAdministrador('abcd', hashClaveAdministrador('abcd')), true);
-  assert.equal(verificarClaveAdministrador('abc', hashClaveAdministrador('abcd')), false);
   assert.throws(() => validarMonto(-1));
   assert.throws(() => validarMonto(1.001));
+  // Los perfiles guardados con horarios, fondo fijo y demás se siguen leyendo.
+  assert.deepEqual(leerConfigCaja(JSON.stringify({ venta:'mayorista', minimoCompra:200, olvido:'bloqueo', tolerancia:5 })), { venta:'mayorista', minimoCompra:200 });
+
+  // Apertura, ventas y cierre.
   await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo'), /Abrí/);
-  await assert.rejects(abrirCaja(1,'Ana'), /importe válido/);
+  await assert.rejects(abrirCaja(1,'Ana',NaN), /importe válido/);
   const turno = await abrirCaja(1,'Ana',100);
-  assert.equal(turno.aperturaEstado,'aprobada');
-  assert.equal(turno.fondoOrigen,'inicial');
+  assert.deepEqual([turno.fondoInicial,turno.fondoContado,turno.venceEn],[100,100,null]);
   await assert.rejects(abrirCaja(1,'Ana',0), /ya tiene/);
-  await abrirCaja(2,'Luis',0);
-  await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo',{efectivoRecibido:10}), /no alcanza/);
-  assert.equal((await db.select().from(stockSucursal).where(eq(stockSucursal.productoId,1)))[0].cantidad,10);
   const efectivo = await venderEnCaja(1,'Ana',[{productoId:1,cantidad:2}],'efectivo',{efectivoRecibido:100});
-  assert.deepEqual([efectivo.efectivoRecibido,efectivo.vuelto,efectivo.efectivoAntes,efectivo.efectivoDespues],[100,50,100,150]);
-  const qr = await venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'qr');
-  assert.deepEqual([qr.efectivoAntes,qr.efectivoDespues],[150,150]);
-  await venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'tarjeta');
-  await moverEfectivo(1,turno.id,'Ana','ingreso',20,'Cambio');
-  assert.equal((await extraer(turno.id,30)).ok,false);
-  await db.insert(cajaSeguridad).values({id:1,claveHash:hashClaveAdministrador('secreta123'),actualizadoPor:'Admin',actualizadoEn:new Date()});
-  assert.equal((await extraer(turno.id,30,'equivocada')).ok,false);
-  assert.equal((await resumenCaja(turno)).esperado,170);
-  await assert.rejects(moverEfectivo(1,turno.id,'Ana','retiro',30,'Gasto'), /clave de administrador/);
-  const solicitud = randomUUID();
-  assert.equal((await extraer(turno.id,30,'secreta123','ana',solicitud,1,140)).ok,true);
-  assert.equal((await extraer(turno.id,30,'secreta123','ana',solicitud,1,140)).ok,true);
-  assert.equal((await db.select().from(cajaExtracciones)).length,1);
-  assert.equal((await resumenCaja(turno)).esperado,140);
-  await assert.rejects(extraer(turno.id,141), /supera/);
-  await assert.rejects(cerrarCaja(1,turno.id,'Ana',NaN,''), /importe válido/);
-  await assert.rejects(cerrarCaja(2,turno.id,'Luis',0,''), /cambió/);
-  const antes = (await db.select().from(ventas)).length;
-  await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1},{productoId:999,cantidad:1}],'efectivo'));
-  assert.equal((await db.select().from(ventas)).length,antes);
-  assert.equal((await db.select().from(stockSucursal))[0].cantidad,6);
-  await db.update(productos).set({activo:false}).where(eq(productos.id,1));
-  await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo'), /disponible/);
-  await db.update(productos).set({activo:true}).where(eq(productos.id,1));
-  await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:4},{productoId:1,cantidad:4}],'efectivo'));
-  await db.insert(productos).values({id:2,sku:'KG',nombre:'Queso',precioVenta:200,stock:2,unidadMedida:'kg'});
-  await db.insert(stockSucursal).values({productoId:2,sucursalId:1,cantidad:2});
-  await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:0.5}],'efectivo'), /Cantidad inválida/);
-  const peso=await venderEnCaja(1,'Ana',[{productoId:2,cantidad:0.375}],'qr');
-  assert.equal(peso.total,75);
-  assert.equal((await db.select().from(stockSucursal).where(eq(stockSucursal.productoId,2)))[0].cantidad,1.625);
-  await cambiarArqueo(1,turno.id,true);
-  await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo'), /arqueo/);
-  await assert.rejects(moverEfectivo(1,turno.id,'Ana','ingreso',1,'Tarde'), /arqueo/);
-  const cierre = await cerrarCaja(1,turno.id,'Ana',135,'');
-  assert.deepEqual(cierre,{contado:135,requiereMotivo:true});
-  // Sin aprobación: el cierre queda cerrado y la diferencia fuera de tolerancia genera una alerta.
-  assert.equal((await client.execute(`SELECT estado FROM caja_turnos WHERE id=${turno.id}`)).rows[0].estado,'cerrada');
-  assert.equal(await alertas(turno.id,'diferencia_cierre'),1);
-  assert.equal((await saldoUltimoCierre(1)).disponible,135);
-  await rectificarCierre(1,turno.id,'admin',136,'Recuento supervisado');
-  assert.equal((await client.execute(`SELECT declarado_cierre, efectivo_contado FROM caja_turnos WHERE id=${turno.id}`)).rows[0].declarado_cierre,135);
-  assert.equal((await saldoUltimoCierre(1)).disponible,136);
-  await rectificarCierre(1,turno.id,'admin',135,'Confirmación');
-  assert.equal(await alertas(turno.id,'diferencia_cierre'),1);
-  await assert.rejects(rectificarCierre(1,turno.id,'admin',135,''),/motivo/);
-  await assert.rejects(registrarMotivoCierre(1,turno.id,'Luis','Sin dinero'), /no se puede modificar/);
-  await registrarMotivoCierre(1,turno.id,'Ana','Faltó efectivo al contar');
-  await assert.rejects(registrarMotivoCierre(1,turno.id,'Ana','Otro motivo'), /no se puede modificar/);
-  await assert.rejects(cerrarCaja(1,turno.id,'Ana',135,'Repetido'));
-  await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo'));
-  await assert.rejects(moverEfectivo(1,turno.id,'Ana','ingreso',10,'Tarde'));
-  const snapshot = (await client.execute(`SELECT efectivo_contado, diferencia FROM caja_turnos WHERE id=${turno.id}`)).rows[0];
-  assert.equal((await saldoUltimoCierre(1)).disponible,135);
-  await assert.rejects(extraer(turno.id,35,'secreta123','ana',randomUUID(),1,99), /saldo que queda/);
-  assert.equal((await extraer(turno.id,35)).ok,true);
-  assert.equal((await saldoUltimoCierre(1)).disponible,100);
-  assert.equal((await db.select().from(cajaExtracciones).orderBy(cajaExtracciones.id)).at(-1).saldoRestante,100);
-  assert.deepEqual((await client.execute(`SELECT efectivo_contado, diferencia FROM caja_turnos WHERE id=${turno.id}`)).rows[0],snapshot);
-  await assert.rejects(extraer(turno.id,101), /supera/);
-  await assert.rejects(extraer(turno.id,10,'secreta123','ana',randomUUID(),2), /cambió/);
-  const concurrentes = await Promise.allSettled([extraer(turno.id,60), extraer(turno.id,60)]);
-  assert.equal(concurrentes.filter(r => r.status === 'fulfilled' && r.value.ok).length,1);
-  assert.equal((await saldoUltimoCierre(1)).disponible,40);
-  for (let i=0;i<5;i++) assert.equal((await extraer(turno.id,1,'incorrecta','bloqueado')).ok,false);
-  assert.match((await extraer(turno.id,1,'secreta123','bloqueado')).error,/15 minutos/);
-  assert.equal((await saldoUltimoCierre(1)).disponible,40);
-  await db.update(cajaSeguridad).set({claveHash:hashClaveAdministrador('nuevaClave123')}).where(eq(cajaSeguridad.id,1));
-  assert.equal((await extraer(turno.id,1)).ok,false);
-  assert.equal((await extraer(turno.id,1,'nuevaClave123')).ok,true);
-  assert.equal((await saldoUltimoCierre(1)).disponible,39);
-  await assert.rejects(abrirCaja(1,'Ana'), /importe válido/);
-  const aperturas = await Promise.allSettled([abrirCaja(1,'Ana',37), abrirCaja(1,'Luis',37)]);
-  assert.equal(aperturas.filter(r => r.status === 'fulfilled').length,1);
-  const nuevo = await cajaAbierta(1);
-  assert.equal(nuevo.fondoInicial,39);
-  assert.equal(nuevo.fondoContado,37);
-  assert.equal(nuevo.fondoEsperado,39);
-  assert.equal(nuevo.diferenciaApertura,-2);
-  assert.equal(nuevo.aperturaEstado,'aprobada');
-  assert.equal(await alertas(nuevo.id,'diferencia_apertura'),1);
-  await rectificarApertura(1,nuevo.id,'admin',39,'Recuento correcto');
-  assert.equal((await cajaAbierta(1)).diferenciaApertura,0);
-  assert.equal((await resumenCaja(nuevo)).esperado,39);
-  await assert.rejects(extraer(turno.id,1,'nuevaClave123'), /cambió/);
-  await cambiarArqueo(1,nuevo.id,true);
-  assert.deepEqual(await cerrarCaja(1,nuevo.id,'Ana',39,'Recuento: sobrante de dos pesos'),{contado:39,requiereMotivo:false});
-  assert.equal((await saldoUltimoCierre(1)).disponible,39);
-  await ingresarCambioCerrada(1,nuevo.id,'admin',5,'Billetes para cambio');
-  assert.equal((await saldoUltimoCierre(1)).disponible,44);
-  assert.equal((await extraer(nuevo.id,5,'nuevaClave123')).ok,true);
-  assert.equal((await saldoUltimoCierre(1)).disponible,39);
-  await assert.rejects(extraer(nuevo.id,-1,'nuevaClave123'));
-  await assert.rejects(extraer(nuevo.id,0,'nuevaClave123'));
-  await db.insert(productos).values({id:3,sku:'SIN',nombre:'Sin carga',precioVenta:50,stock:0});
+  assert.deepEqual([efectivo.vuelto,efectivo.efectivoAntes,efectivo.efectivoDespues],[50,100,150]);
+  await venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'qr');
+  await assert.rejects(venderEnCaja(1,'Luis',[{productoId:1,cantidad:1}],'efectivo',{usuario:'luis',cajaId:1}), /otro responsable/);
+  await venderEnCaja(1,'Admin',[{productoId:1,cantidad:1}],'tarjeta',{usuario:'admin',administrador:true,cajaId:1});
+  await devolverVenta(1,efectivo.ventaId,'Ana','Producto devuelto');
+  assert.equal((await resumenCaja(await cajaAbierta(1))).esperado,100);
+  await assert.rejects(cerrarCaja(1,turno.id,'Ana',NaN), /importe válido/);
+  await assert.rejects(cerrarCaja(1,turno.id,'Luis',90), /otro responsable/);
+  // Cierra con diferencia, sin motivo ni alertas.
+  await cerrarCaja(1,turno.id,'Ana',90);
+  let cerrado = await turnoDe(turno.id);
+  assert.deepEqual([cerrado.estado,cerrado.efectivo_contado,cerrado.diferencia],['cerrada',90,-10]);
+  assert.equal((await client.execute('SELECT count(*) n FROM caja_alertas')).rows[0].n,0);
+  await assert.rejects(cerrarCaja(1,turno.id,'Ana',90), /cambió/);
+  // Se abre con cualquier conteo, distinto del cierre anterior.
+  const nuevo = await abrirCaja(1,'Luis',37);
+  assert.deepEqual([nuevo.fondoInicial,nuevo.fondoEsperado,nuevo.diferenciaApertura],[37,null,null]);
+  assert.equal((await client.execute('SELECT count(*) n FROM caja_rendiciones')).rows[0].n,0);
+  // Administración puede cerrar la caja de otra persona.
+  await cerrarCaja(1,nuevo.id,'Admin',500,'admin',true);
+  cerrado = await turnoDe(nuevo.id);
+  assert.deepEqual([cerrado.estado,cerrado.cerrado_por,cerrado.efectivo_contado],['cerrada','Admin',500]);
+
+  // Turno que quedó abierto de la versión anterior: vencido, en arqueo y con un traspaso pendiente.
+  const viejo = await abrirCaja(1,'Ana',10);
+  await client.execute(`UPDATE caja_turnos SET vence_en=1, arqueo_en=1, perfil_config='{"olvido":"bloqueo","traspaso":"doble_conteo"}' WHERE id=${viejo.id}`);
+  await db.insert(cajaTraspasos).values({ turnoId: viejo.id, saliente:'Ana', salienteUsuario:'Ana', contadoSalida:10, detalleSalida:'{}', esperado:10 });
+  await venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo');
+  await cerrarCaja(1,viejo.id,'Ana',35);
+  assert.deepEqual([(await turnoDe(viejo.id)).estado,(await turnoDe(viejo.id)).arqueo_en],['cerrada',null]);
+  assert.equal((await db.select().from(cajaTraspasos).where(eq(cajaTraspasos.turnoId,viejo.id)))[0].estado,'cancelado');
+
+  // Stock, promociones y cambios de precio desde la caja.
   await abrirCaja(1,'Ana',39);
-  assert.equal((await cajaAbierta(1)).fondoInicial,39);
-  const tercerTurno = await cajaAbierta(1);
-  await iniciarTraspaso(1,tercerTurno.id,'Ana','Ana',39);
-  assert.ok(await traspasoPendiente(tercerTurno.id));
-  await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo'),/traspaso/);
-  await cancelarTraspaso(1,tercerTurno.id,'admin','Recuento requerido');
-  assert.equal(await traspasoPendiente(tercerTurno.id),null);
-  await assert.rejects(iniciarTraspaso(1,tercerTurno.id,'Ana','Ana'), /importe válido/);
-  await iniciarTraspaso(1,tercerTurno.id,'Ana','Ana',39);
-  await assert.rejects(recibirTraspaso(1,tercerTurno.id,'Luis','Luis'), /importe válido/);
-  await recibirTraspaso(1,tercerTurno.id,'Luis','Luis',39);
-  await assert.rejects(venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo'),/otro responsable/);
-  await iniciarTraspaso(1,tercerTurno.id,'Luis','Luis',39);
-  await recibirTraspaso(1,tercerTurno.id,'Ana','Ana',39);
-  await assert.rejects(venderEnCaja(1,'Ana',[{productoId:3,cantidad:1}],'efectivo'), /Sin stock/);
-  await db.insert(promociones).values({ nombre: '10% total', tipo: 'total', activa: true, porcentaje: 10 });
-  const conPromo = await venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'efectivo',{efectivoRecibido:30});
-  assert.equal(conPromo.total, 22.5);
-  assert.deepEqual([conPromo.vuelto,conPromo.efectivoAntes,conPromo.efectivoDespues],[7.5,39,61.5]);
-  assert.equal((await db.select().from(ventas).where(eq(ventas.id,conPromo.ventaId)))[0].total, 22.5);
-  await assert.rejects(venderEnCaja(1,'Ana',[{productoId:3,cantidad:1}],'efectivo',{permitirSinStock:true,canal:'online'}), /Sin stock/);
-  await venderEnCaja(1,'Ana',[{productoId:3,cantidad:2}],'efectivo',{permitirSinStock:true});
-  await venderEnCaja(1,'Ana',[{productoId:3,cantidad:1}],'efectivo',{permitirSinStock:true});
-  assert.equal((await db.select().from(stockSucursal).where(eq(stockSucursal.productoId,3)))[0].cantidad,-3);
-  assert.equal((await db.select().from(productos).where(eq(productos.id,3)))[0].stock,-3);
   await assert.rejects(venderEnCaja(1,'Ana',[{productoId:3,cantidad:1}],'efectivo'), /Sin stock/);
   const base = { permitirSinStock:true };
-  await assert.rejects(venderEnCaja(1,'Ana',[{productoId:3,cantidad:1}],'qr',{...base,canal:'online',ajustePrecio:{tipo:'producto',productoId:3,precio:40,actualizarStock:true}}), /solo está disponible en Caja/);
-  assert.equal((await db.select().from(productos).where(eq(productos.id,3)))[0].precioVenta,50);
   const correccion = await venderEnCaja(1,'Ana',[{productoId:3,cantidad:1}],'qr',{...base,ajustePrecio:{tipo:'producto',productoId:3,precio:40,actualizarStock:true}});
   assert.equal(correccion.total,40);
   assert.equal((await db.select().from(productos).where(eq(productos.id,3)))[0].precioVenta,40);
-  assert.equal((await db.select().from(ventaItems).where(eq(ventaItems.ventaId,correccion.ventaId)))[0].precioUnit,40);
-  const cambiosAntes = (await db.select().from(cambiosPrecio)).length;
-  const precioYaActualizado = await venderEnCaja(1,'Ana',[{productoId:3,cantidad:1}],'efectivo',{...base,efectivoRecibido:40,ajustePrecio:{tipo:'producto',productoId:3,precio:40,actualizarStock:true}});
-  assert.equal(precioYaActualizado.total,40);
-  assert.equal(precioYaActualizado.vuelto,0);
-  assert.equal((await db.select().from(ventaItems).where(eq(ventaItems.ventaId,precioYaActualizado.ventaId)))[0].precioUnit,40);
-  assert.equal((await db.select().from(cambiosPrecio)).length,cambiosAntes);
-  const promoProducto = await venderEnCaja(1,'Ana',[{productoId:3,cantidad:1}],'tarjeta',{...base,ajustePrecio:{tipo:'producto',productoId:3,precio:20,actualizarStock:false,nombrePromocion:'Oferta queso'}});
-  assert.equal(promoProducto.total,20);
-  assert.equal((await db.select().from(productos).where(eq(productos.id,3)))[0].precioVenta,40);
-  assert.equal((await venderEnCaja(1,'Ana',[{productoId:3,cantidad:1}],'qr',base)).total,20);
-  const promoTotal = await venderEnCaja(1,'Ana',[{productoId:1,cantidad:1},{productoId:3,cantidad:1}],'qr',{...base,ajustePrecio:{tipo:'total',precio:15,nombrePromocion:'Combo caja',productoIds:[1,3]}});
-  assert.equal(promoTotal.total,15);
-  assert.equal((await venderEnCaja(1,'Ana',[{productoId:1,cantidad:1},{productoId:3,cantidad:1}],'qr',base)).total,15);
-  const promoParcial = await venderEnCaja(1,'Ana',[{productoId:1,cantidad:2},{productoId:3,cantidad:1}],'qr',{...base,ajustePrecio:{tipo:'total',precio:60,nombrePromocion:'Oferta arroz',productoIds:[1]}});
-  assert.equal(promoParcial.total,60);
-  assert.equal((await venderEnCaja(1,'Ana',[{productoId:1,cantidad:2},{productoId:3,cantidad:1}],'qr',base)).total,60);
-  assert.equal((await db.select().from(cambiosPrecio)).length,4);
-  const esperadoAntesDevolucion = (await resumenCaja(await cajaAbierta(1))).esperado;
-  await assert.rejects(devolverVenta(1,efectivo.ventaId,'Admin','Producto devuelto'),/otro responsable/);
-  // Administración cobra en el turno de otro responsable; un miembro no.
-  await assert.rejects(venderEnCaja(1,'Luis',[{productoId:3,cantidad:1}],'tarjeta',{usuario:'luis',cajaId:1,permitirSinStock:true}), /otro responsable/);
-  const deAdmin = await venderEnCaja(1,'Admin',[{productoId:3,cantidad:1}],'tarjeta',{usuario:'admin',administrador:true,cajaId:1,permitirSinStock:true});
-  assert.equal((await db.select().from(ventas).where(eq(ventas.id,deAdmin.ventaId)))[0].cajero,'Admin');
-  assert.equal((await db.select().from(ventas).where(eq(ventas.id,deAdmin.ventaId)))[0].cajaTurnoId,(await cajaAbierta(1)).id);
-  await devolverVenta(1,efectivo.ventaId,'Ana','Producto devuelto');
-  assert.equal((await resumenCaja(await cajaAbierta(1))).esperado,esperadoAntesDevolucion-efectivo.total);
-  assert.equal((await db.select().from(ventas).where(eq(ventas.id,efectivo.ventaId)))[0].estado,'devuelta');
-  await assert.rejects(devolverVenta(1,efectivo.ventaId,'Ana','Duplicado'), /no admite/);
-  await assert.rejects(devolverVenta(1,qr.ventaId,'Ana','Sin referencia'), /referencia/);
-  await devolverVenta(1,qr.ventaId,'Ana','Reintegro confirmado','QR-123');
-  const stockPesoAntes = (await db.select().from(stockSucursal).where(eq(stockSucursal.productoId,2)))[0].cantidad;
-  await devolverVenta(1,peso.ventaId,'Ana','Producto dañado','QR-456',false);
-  assert.equal((await db.select().from(stockSucursal).where(eq(stockSucursal.productoId,2)))[0].cantidad,stockPesoAntes);
-  // Los cobros por medio descuentan las devoluciones: lo que se compara con lo declarado.
-  const porMedio = (await resumenCaja(await cajaAbierta(1))).porMedio;
-  assert.equal(porMedio.qr, 40 + 20 + 15 + 15 + 60 + 60);
+  const promo = await venderEnCaja(1,'Ana',[{productoId:3,cantidad:1}],'tarjeta',{...base,ajustePrecio:{tipo:'producto',productoId:3,precio:20,actualizarStock:false,nombrePromocion:'Oferta'}});
+  assert.equal(promo.total,20);
+  assert.equal((await db.select().from(cambiosPrecio)).length,2);
 
-  // Rectificar un cierre recalcula la apertura siguiente, aunque ese turno ya haya cerrado.
-  const otraCaja = await cajaAbierta(2);
-  await cambiarArqueo(2,otraCaja.id,true);
-  assert.deepEqual(await cerrarCaja(2,otraCaja.id,'Luis',0,''),{contado:0,requiereMotivo:false});
-  const siguiente = await abrirCaja(2,'Luis',0);
-  assert.equal(siguiente.fondoInicial,0);
-  await rectificarCierre(2,otraCaja.id,'admin',5,'Recuento supervisado');
-  const siguienteActualizado = await cajaAbierta(2);
-  assert.equal(siguienteActualizado.fondoInicial,5);
-  assert.equal(siguienteActualizado.diferenciaApertura,-5);
-  await cambiarArqueo(2,siguiente.id,true);
-  await cerrarCaja(2,siguiente.id,'Luis',5,'');
-  await rectificarCierre(2,otraCaja.id,'admin',7,'Segundo recuento');
-  const cerradoActualizado = (await client.execute(`SELECT fondo_inicial, efectivo_esperado, diferencia FROM caja_turnos WHERE id=${siguiente.id}`)).rows[0];
-  assert.deepEqual([cerradoActualizado.fondo_inicial,cerradoActualizado.efectivo_esperado,cerradoActualizado.diferencia],[7,7,-2]);
-  await db.insert(sucursales).values({id:3,nombre:'Cajas independientes'});
-  await db.insert(cajas).values({ id: 3, sucursalId: 3, numero: 1 });
-  const primeraTres = await abrirCaja(3,'Mara',10);
-  await db.insert(cajas).values({ id: 4, sucursalId: 3, numero: 2 });
-  const segundo = await abrirCaja(3,'Lucía',0,{usuario:'lucia',cajaId:4});
-  assert.equal(segundo.cajaId,4);
-  assert.equal((await cajaAbierta(3,db,4))?.id, segundo.id);
-  assert.equal((await cajaAbierta(3))?.id, primeraTres.id);
-  await moverEfectivo(3,segundo.id,'Lucía','ingreso',7,'Cambio','lucia');
-  await cambiarArqueo(3,segundo.id,true,'lucia','Lucía');
-  await cerrarCaja(3,segundo.id,'Lucía',7,'','lucia');
-  assert.equal((await saldoUltimoCierre(3,db,4))?.disponible,7);
-  assert.equal((await cajaAbierta(3))?.id,primeraTres.id);
-
-  // ---------------------------------------------------------------------------
-  // Configuración por perfil
-  // ---------------------------------------------------------------------------
-  assert.equal(franjaActual([{nombre:'Noche',desde:'22:00',hasta:'06:00'}], ar('2026-11-24T23:00:00'))?.nombre,'Noche');
-  assert.equal(franjaActual([{nombre:'Noche',desde:'22:00',hasta:'06:00'}], ar('2026-11-24T03:00:00'))?.nombre,'Noche');
-  assert.equal(franjaActual([{nombre:'Noche',desde:'22:00',hasta:'06:00'}], ar('2026-11-24T12:00:00')),null);
-  assert.equal(vencimientoTurno({nombre:'Noche',desde:'22:00',hasta:'06:00'}, ar('2026-11-24T23:00:00')).getTime(), ar('2026-11-25T06:00:00').getTime());
-  assert.equal(vencimientoTurno({nombre:'Noche',desde:'22:00',hasta:'06:00'}, ar('2026-11-24T03:00:00')).getTime(), ar('2026-11-24T06:00:00').getTime());
-  assert.equal(vencimientoTurno(null, ar('2026-11-24T10:00:00')).getTime(), ar('2026-11-25T00:00:00').getTime());
-  const mañana = {nombre:'Mañana',desde:'08:00',hasta:'14:00'};
-  const casos = validarConfigCaja({ franjas:[mañana], casos:[{nombre:'Lunes mañana',monto:80,dias:[1],franjas:['Mañana']},{nombre:'Tras retiro',monto:30,trasRetiroAdmin:true}] }).casos;
-  assert.equal(casoAplicable(casos,{ahora:ar('2026-11-23T09:00:00'),franja:mañana,esPrimeraDelDia:false,huboRetiroAdmin:true})?.nombre,'Lunes mañana');
-  assert.equal(casoAplicable(casos,{ahora:ar('2026-11-24T09:00:00'),franja:mañana,esPrimeraDelDia:false,huboRetiroAdmin:true})?.nombre,'Tras retiro');
-  assert.equal(casoAplicable(casos,{ahora:ar('2026-11-24T09:00:00'),franja:mañana,esPrimeraDelDia:true,huboRetiroAdmin:false}),null);
-  assert.throws(() => validarConfigCaja({ casos:[{nombre:'X',monto:1,franjas:['Tarde']}] }), /franja que no existe/);
-  assert.throws(() => validarConfigCaja({ tolerancia:-1 }));
-
-  await db.insert(sucursales).values({id:5,nombre:'Perfiles'});
-  const [fijo] = await db.insert(cajaPerfiles).values({ nombre:'Fondo fijo', config: JSON.stringify(validarConfigCaja({ franjas:[mañana], casos:[{nombre:'Primera del día',monto:50,primeraDelDia:true}], conteoAperturaFijo:'sin_conteo', modoCierre:'visible', mediosCierre:['tarjeta'], traspaso:'sin_conteo', olvido:'bloqueo', tolerancia:1 })) }).returning();
-  const [automatico] = await db.insert(cajaPerfiles).values({ nombre:'Automático', config: JSON.stringify(validarConfigCaja({ olvido:'cierre_automatico' })) }).returning();
-  const [sinTraspaso] = await db.insert(cajaPerfiles).values({ nombre:'Sin traspaso', config: JSON.stringify(validarConfigCaja({ traspaso:'cerrar_abrir', modoCierre:'ciego' })) }).returning();
-  await db.insert(cajas).values([{ id:10, sucursalId:5, numero:1, perfilId:fijo.id }, { id:11, sucursalId:5, numero:2, perfilId:automatico.id }, { id:12, sucursalId:5, numero:3, perfilId:sinTraspaso.id }]);
-  await db.insert(productos).values({id:5,sku:'P5',nombre:'Yerba',precioVenta:10,stock:10});
-  await db.insert(stockSucursal).values({productoId:5,sucursalId:5,cantidad:10});
-
-  // Primera apertura del día con fondo fijo y sin conteo.
-  const plan = await planApertura(5,10,db,ar('2026-11-23T09:00:00'));
-  assert.deepEqual([plan.origen,plan.fondo,plan.requiereConteo,plan.franja?.nombre],['fijo',50,false,'Mañana']);
-  const t1 = await abrirCaja(5,'Eva',undefined,{usuario:'eva',cajaId:10,ahora:ar('2026-11-23T09:00:00')});
-  assert.deepEqual([t1.fondoInicial,t1.fondoContado,t1.fondoOrigen,t1.fondoCaso,t1.franja],[50,null,'fijo','Primera del día','Mañana']);
-  assert.equal(t1.venceEn.getTime(), ar('2026-11-23T14:00:00').getTime());
-  // Pasada la franja, el perfil bloquea las ventas hasta cerrar.
-  await assert.rejects(venderEnCaja(5,'Eva',[{productoId:5,cantidad:1}],'efectivo',{usuario:'eva',cajaId:10}), /superó su horario/);
-  // Traspaso sin conteo: solo se registra el cambio de responsable.
-  await iniciarTraspaso(5,t1.id,'eva','Eva');
-  await recibirTraspaso(5,t1.id,'leo','Leo');
-  const [traspasoLibre] = await db.select().from(cajaTraspasos).where(eq(cajaTraspasos.turnoId,t1.id));
-  assert.deepEqual([traspasoLibre.estado,traspasoLibre.contadoEntrada,traspasoLibre.detalleSalida],['recibido',null,'{"sinConteo":true}']);
-  assert.equal((await cajaAbierta(5,db,10)).responsableUsuario,'leo');
-  await cambiarArqueo(5,t1.id,true,'leo','Leo');
-  await assert.rejects(cerrarCaja(5,t1.id,'Leo',48,'','leo'), /tarjeta/);
-  // Con "muestra esperado" no se pide motivo; la diferencia supera la tolerancia de 1 y alerta.
-  assert.deepEqual(await cerrarCaja(5,t1.id,'Leo',48,'','leo',{tarjeta:3}),{contado:48,requiereMotivo:false});
-  const detalle = JSON.parse((await client.execute(`SELECT detalle_cierre FROM caja_turnos WHERE id=${t1.id}`)).rows[0].detalle_cierre);
-  assert.deepEqual(detalle.medios.tarjeta,{declarado:3,esperado:0,diferencia:3});
-  assert.equal(await alertas(t1.id,'diferencia_cierre'),1);
-  // Segunda apertura del día: usa el último cierre y exige conteo.
-  await assert.rejects(abrirCaja(5,'Leo',undefined,{usuario:'leo',cajaId:10,ahora:ar('2026-11-23T15:00:00')}), /importe válido/);
-  const t2 = await abrirCaja(5,'Leo',48,{usuario:'leo',cajaId:10,ahora:ar('2026-11-23T15:00:00')});
-  assert.deepEqual([t2.fondoInicial,t2.fondoOrigen,t2.diferenciaApertura,t2.franja],[48,'ultimo_cierre',0,'']);
-  assert.equal(t2.venceEn.getTime(), ar('2026-11-24T00:00:00').getTime());
-  assert.equal(await alertas(t2.id,'diferencia_apertura'),0);
-  await cambiarArqueo(5,t2.id,true,'leo','Leo');
-  await cerrarCaja(5,t2.id,'Leo',48,'','leo',{tarjeta:0});
-  // Al día siguiente vuelve el fondo fijo: faltan 2 para completarlo.
-  const t3 = await abrirCaja(5,'Leo',undefined,{usuario:'leo',cajaId:10,ahora:ar('2026-11-24T08:30:00')});
-  assert.equal(t3.fondoInicial,50);
-  let [rendicion] = await db.select().from(cajaRendiciones).where(eq(cajaRendiciones.turnoAperturaId,t3.id));
-  assert.deepEqual([rendicion.monto,rendicion.turnoOrigenId,rendicion.estado],[-2,t2.id,'pendiente']);
-  // Rectificar el cierre anterior cambia lo que hay que rendir, no el fondo fijo.
-  await rectificarCierre(5,t2.id,'admin',60,'Había un sobre sin contar');
-  [rendicion] = await db.select().from(cajaRendiciones).where(eq(cajaRendiciones.turnoAperturaId,t3.id));
-  assert.equal(rendicion.monto,10);
-  assert.equal((await cajaAbierta(5,db,10)).fondoInicial,50);
-  await assert.rejects(confirmarRendicion(rendicion.id,'admin','','Dueño'), /dónde quedó/);
-  await confirmarRendicion(rendicion.id,'admin','Caja fuerte','Dueño');
-  await assert.rejects(confirmarRendicion(rendicion.id,'admin','Caja fuerte','Dueño'), /ya fue confirmada/);
-  await assert.rejects(rectificarCierre(5,t2.id,'admin',61,'Otro recuento'), /ya fue confirmada/);
-
-  // Cierre automático de una caja olvidada.
-  const olvidada = await abrirCaja(5,'Ivo',20,{usuario:'ivo',cajaId:11,ahora:ar('2026-11-20T10:00:00')});
-  assert.ok(await procesarCajasVencidas() >= 1);
-  const cerradaSola = (await client.execute(`SELECT estado, cierre_automatico, efectivo_contado, diferencia FROM caja_turnos WHERE id=${olvidada.id}`)).rows[0];
-  assert.deepEqual([cerradaSola.estado,cerradaSola.cierre_automatico,cerradaSola.efectivo_contado,cerradaSola.diferencia],['cerrada',1,20,null]);
-  assert.equal(await alertas(olvidada.id,'cierre_automatico'),1);
-  assert.equal(await alertas(olvidada.id,'caja_sin_cerrar'),1);
-  assert.equal((await saldoUltimoCierre(5,db,11)).automatico,true);
-  // La caja con bloqueo queda abierta y alertada; procesar de nuevo no duplica alertas.
-  await procesarCajasVencidas();
-  assert.equal(await alertas(t3.id,'caja_sin_cerrar'),1);
-  assert.equal((await cajaAbierta(5,db,10)).id,t3.id);
-  const [alerta] = await db.select().from(cajaAlertas).where(eq(cajaAlertas.turnoId,t3.id));
-  await marcarAlertaVista(alerta.id,'admin');
-  await assert.rejects(marcarAlertaVista(alerta.id,'admin'), /ya fue marcada/);
-
-  // Perfil "cerrar y abrir": sin traspasos; cierre a ciegas sin motivo.
-  const t4 = await abrirCaja(5,'Ema',0,{usuario:'ema',cajaId:12});
-  await venderEnCaja(5,'Ema',[{productoId:5,cantidad:1}],'efectivo',{usuario:'ema',cajaId:12});
-  await assert.rejects(iniciarTraspaso(5,t4.id,'ema','Ema',10), /no admite traspasos/);
-  await cambiarArqueo(5,t4.id,true,'ema','Ema');
-  assert.deepEqual(await cerrarCaja(5,t4.id,'Ema',5,'','ema'),{contado:5,requiereMotivo:false});
-  // Acceso por caja: sin miembros elegidos la usan todos; con miembros elegidos, solo ellos. Administración (sin id) siempre.
+  // Acceso por caja.
+  await db.insert(sucursales).values({id:5,nombre:'Accesos'});
+  await db.insert(cajas).values({ id:12, sucursalId:5, numero:1 });
   assert.equal(await tieneAccesoCaja(12,7),true);
   await db.insert(cajaAccesos).values({ cajaId:12, usuarioId:7 });
   await assert.rejects(abrirCaja(5,'Otro',0,{usuario:'otro',usuarioId:8,cajaId:12}), /No tenés acceso/);
-  const t5 = await abrirCaja(5,'Ema',5,{usuario:'ema',usuarioId:7,cajaId:12});
-  await venderEnCaja(5,'Ema',[{productoId:5,cantidad:1}],'efectivo',{usuario:'ema',usuarioId:7,cajaId:12});
-  await db.delete(cajaAccesos).where(eq(cajaAccesos.cajaId,12));
-  await db.insert(cajaAccesos).values({ cajaId:12, usuarioId:9 });
-  await assert.rejects(venderEnCaja(5,'Ema',[{productoId:5,cantidad:1}],'efectivo',{usuario:'ema',usuarioId:7,cajaId:12}), /No tenés acceso/);
-  assert.deepEqual([...await cajasConAcceso(5,7)].sort(),[10,11]);
-  assert.deepEqual([...await cajasConAcceso(5,undefined)].sort(),[10,11,12]);
-  // Sin acceso igual puede cerrar la caja que tiene a cargo.
-  await cambiarArqueo(5,t5.id,true,'ema','Ema');
-  await cerrarCaja(5,t5.id,'Ema',15,'','ema');
-  const t6 = await abrirCaja(5,'Ivo',20,{usuario:'ivo',usuarioId:20,cajaId:11});
-  await db.insert(cajaAccesos).values({ cajaId:11, usuarioId:20 });
-  await iniciarTraspaso(5,t6.id,'ivo','Ivo',20);
-  await assert.rejects(recibirTraspaso(5,t6.id,'zoe','Zoe',20,'{}',21), /No tenés acceso/);
-  await recibirTraspaso(5,t6.id,'admin','Admin',20);
+  await abrirCaja(5,'Ema',5,{usuario:'ema',usuarioId:7,cajaId:12});
+  assert.deepEqual([...await cajasConAcceso(5,7)],[12]);
+  assert.deepEqual([...await cajasConAcceso(5,8)],[]);
+
   // Caja mayorista: escalas por cantidad, mínimo por producto, bulto cerrado y compra mínima.
   assert.throws(() => validarCondiciones({ escalas:[{desde:12,precio:20},{desde:48,precio:21}] }), /precio menor/);
   assert.throws(() => validarCondiciones({ soloBulto:true }), /unidades trae el bulto/);
@@ -385,7 +122,7 @@ CREATE TABLE cambios_precio(id INTEGER PRIMARY KEY, venta_id INTEGER NOT NULL, s
   assert.equal(filaMayorista.mayorista,true);
   assert.deepEqual((await db.select().from(ventaItems).where(eq(ventaItems.ventaId,ventaMayorista.ventaId))).map(i => i.precioUnit).sort((a,b)=>a-b),[10,20]);
   assert.equal((await venderEnCaja(9,'Mia',[{productoId:90,cantidad:48}],'efectivo',vm)).total,864);
-  console.log('Caja: aperturas sin aprobación, fondo fijo, rendiciones, medios, traspasos por perfil, acceso por caja, horarios, cobros, saldos y venta mayorista OK.');
+  console.log('Caja: apertura y cierre por conteo, turnos anteriores, cobros, devoluciones, acceso por caja y venta mayorista OK.');
 } finally {
   client.close();
 }

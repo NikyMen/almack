@@ -1,5 +1,7 @@
 # Rediseño del funcionamiento de caja
 
+> **Documento histórico.** La caja se simplificó después: ver [CAJA-PROCEDIMIENTO.md](../CAJA-PROCEDIMIENTO.md).
+
 Estado: diseño acordado con el cliente e implementado (28/11/2026). El procedimiento operativo actualizado está en `CAJA-PROCEDIMIENTO.md`.
 
 ## Principios

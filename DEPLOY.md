@@ -63,6 +63,8 @@ La app queda en `http://IP_DEL_VPS:3400` (el puerto lo fija `ecosystem.config.cj
 
 ## Redeploys (cuando hacés cambios)
 
+Para publicar por release, con respaldo y vuelta atrás: [ACTUALIZAR-PRODUCCION.md](ACTUALIZAR-PRODUCCION.md).
+
 ```bash
 cd /var/www/almack
 pm2 stop almack

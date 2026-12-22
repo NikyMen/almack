@@ -24,7 +24,7 @@ function ConfigCajasLocal({ localId, config }: { localId: number; config: Config
   return <div className="space-y-6 p-5">
     {propias.length === 0 ? <p className="text-sm text-slate-500">Este local no tiene cajas. Definí cuántas en la pestaña Local.</p> : <CajasConfiguracion cajas={propias} perfiles={config.perfiles} miembros={config.miembros} />}
     <div className="border-t border-slate-100 pt-5"><PerfilesCaja perfiles={config.perfiles} /></div>
-    <div className="flex flex-wrap gap-3 text-sm"><Link href="/admin/caja/control" className="font-medium text-navy underline">Alertas y efectivo a rendir ↗</Link><Link href="/admin/caja/historial" className="font-medium text-navy underline">Historial de caja ↗</Link></div>
+    <div className="flex flex-wrap gap-3 text-sm"><Link href="/admin/caja/historial" className="font-medium text-navy underline">Historial de caja ↗</Link></div>
   </div>;
 }
 
@@ -71,7 +71,7 @@ function Tarjeta({ local, locales, cajas }: { local: Local; locales: Local[]; ca
         <label className="label block">Cajas operativas independientes
           <input className="input mt-1 max-w-32" type="number" min={puntoVenta || mayorista ? 1 : 0} max={20} step={1} value={cantidad} onChange={e => setCantidad(Number(e.target.value))} />
         </label>
-        <p className="text-xs text-slate-500">Cada caja tiene responsable, saldo, ventas, arqueo e historial propios. Al reducir la cantidad, los turnos anteriores se conservan.</p>
+        <p className="text-xs text-slate-500">Cada caja tiene responsable, ventas e historial propios. Al reducir la cantidad, los turnos anteriores se conservan.</p>
         <div className="flex flex-wrap gap-2">
           {cajas.filter(c => c.activa).map(c => <Link key={c.id} href={`/admin/caja?caja=${c.id}`} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-medium hover:bg-slate-50">Caja {c.numero} ↗</Link>)}
         </div>

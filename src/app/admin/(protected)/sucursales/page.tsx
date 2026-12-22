@@ -1,5 +1,5 @@
 import { and, asc, count, desc, eq, gte, inArray, isNotNull, max, ne, sum } from "drizzle-orm";
-import { db, cajas, cajaTurnos, cajaTraspasos, sucursales, ventas } from "@/db";
+import { db, cajas, cajaTurnos, sucursales, ventas } from "@/db";
 import { requireAdmin } from "@/lib/auth";
 import { PageHeader } from "@/components/ui";
 import { PanelSucursal, type EstadoCaja, type Actividad } from "@/components/panel-sucursal";
@@ -37,7 +37,7 @@ export default async function SucursalesPage({ searchParams }: { searchParams: P
     db.select().from(sucursales).where(eq(sucursales.activo, true)).orderBy(asc(sucursales.orden), asc(sucursales.id)),
     db.select().from(cajas).orderBy(asc(cajas.sucursalId), asc(cajas.numero)),
     // Solo los turnos vivos (abiertos o con cierre pendiente): como mucho uno o dos por caja.
-    db.select({ id: cajaTurnos.id, cajaId: cajaTurnos.cajaId, estado: cajaTurnos.estado, responsable: cajaTurnos.responsable, arqueoEn: cajaTurnos.arqueoEn })
+    db.select({ id: cajaTurnos.id, cajaId: cajaTurnos.cajaId, estado: cajaTurnos.estado, responsable: cajaTurnos.responsable })
       .from(cajaTurnos).where(inArray(cajaTurnos.estado, ["abierta", "pendiente"])),
     // Clientes atendidos en las últimas 5 horas: conteo agregado por local.
     db.select({ sucursalId: ventas.sucursalId, n: count() }).from(ventas)
@@ -54,13 +54,9 @@ export default async function SucursalesPage({ searchParams }: { searchParams: P
     ultimas5h: ultimas5h.find(u => u.sucursalId === l.id)?.n ?? 0,
     racha: racha.get(l.id) ?? 0,
   }));
-  const abiertos = activos.filter(t => t.estado === "abierta").map(t => t.id);
   const vivos = activos.map(t => t.id);
   const valida = ne(ventas.estado, "cancelada");
-  const [traspasos, porTurno, ultimaPorCaja] = await Promise.all([
-    abiertos.length
-      ? db.select({ turnoId: cajaTraspasos.turnoId }).from(cajaTraspasos).where(and(inArray(cajaTraspasos.turnoId, abiertos), eq(cajaTraspasos.estado, "pendiente")))
-      : Promise.resolve([]),
+  const [porTurno, ultimaPorCaja] = await Promise.all([
     // Total y tickets de cada turno vivo, agregados en la base.
     vivos.length
       ? db.select({ turnoId: ventas.cajaTurnoId, total: sum(ventas.total), tickets: count() }).from(ventas)
@@ -71,7 +67,6 @@ export default async function SucursalesPage({ searchParams }: { searchParams: P
       .innerJoin(cajaTurnos, eq(cajaTurnos.id, ventas.cajaTurnoId))
       .where(and(valida, gte(ventas.fecha, new Date(ahora - 30 * 24 * 60 * MIN)))).groupBy(cajaTurnos.cajaId),
   ]);
-  const enTraspaso = new Set(traspasos.map(t => t.turnoId));
   const ventasDe = (turnoId: number) => {
     const v = porTurno.find(p => p.turnoId === turnoId);
     return { ventasTurno: Number(v?.total ?? 0), ticketsTurno: v?.tickets ?? 0 };
@@ -84,7 +79,7 @@ export default async function SucursalesPage({ searchParams }: { searchParams: P
     const abierto = activos.find(t => t.cajaId === c.id && t.estado === "abierta");
     const pendiente = activos.find(t => t.cajaId === c.id && t.estado === "pendiente");
     const ultimaVenta = ultimaDe(c.id);
-    if (abierto) return { cajaId: c.id, estado: enTraspaso.has(abierto.id) ? "traspaso" : abierto.arqueoEn ? "arqueo" : "abierta", responsable: abierto.responsable, turnoId: abierto.id, ultimaVenta, ...ventasDe(abierto.id) };
+    if (abierto) return { cajaId: c.id, estado: "abierta", responsable: abierto.responsable, turnoId: abierto.id, ultimaVenta, ...ventasDe(abierto.id) };
     if (pendiente) return { cajaId: c.id, estado: "pendiente", responsable: pendiente.responsable, turnoId: pendiente.id, ultimaVenta, ...ventasDe(pendiente.id) };
     return { cajaId: c.id, estado: "cerrada", responsable: null, turnoId: null, ultimaVenta, ventasTurno: null, ticketsTurno: 0 };
   });

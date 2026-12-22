@@ -168,57 +168,13 @@ n8n más adelante sin cambiar la revisión y confirmación.
 
 Si Gemini falla por conexión o devuelve 500/502/503/504, la imagen se transcribe con DeepSeek (`deepseek-flash`) como respaldo. Esta lectura consume saldo de DeepSeek. Opcional: `DEEPSEEK_VISION_MODEL` para cambiar el modelo de respaldo.
 
-## Apertura, cierre y arqueo de caja
+## Caja
 
-En **Caja**, cada sucursal tiene como máximo un turno abierto. En cada apertura se
-cuenta e ingresa el efectivo real sin mostrar el saldo anterior. Si hay una
-diferencia, el motivo es obligatorio. Al iniciar el arqueo se bloquean ventas y
-movimientos hasta cerrar o cancelar el conteo. Si el cierre tiene una diferencia,
-también requiere una explicación. El historial completo está disponible para
-administradores desde Caja y desde Ventas.
-
-Las extracciones requieren clave de administrador y registran quién recibe el
-efectivo. Las devoluciones completas de ventas locales no facturadas se registran
-desde Ventas históricas; un reintegro en efectivo se descuenta del turno abierto.
-Para QR y tarjeta se registra la referencia del reintegro externo ya confirmado.
-La reposición del stock se decide al registrar la devolución.
-
-El panel escucha cambios de la base compartida mediante eventos y actualiza las
-vistas abiertas automáticamente. Para activar el emisor y las columnas nuevas en
-una instalación existente, ejecutar `pnpm db:push` antes de iniciar esta versión.
-
-Efectivo esperado = fondo inicial + ventas en efectivo + ingresos − retiros.
-QR y tarjeta se muestran separados. Las ventas previas y el checkout público no
-se incorporan al turno; las ventas manuales desde Caja o Ventas requieren caja
-abierta. Venta, artículos y descuento de stock se confirman en una transacción.
-En la vista Todas, Caja identifica y opera en la primera sucursal activa.
-
-Ejecutar `pnpm db:push` antes de usar esta versión. La migración conserva las
-ventas anteriores sin asignarles un turno retroactivamente. `pnpm test:caja`
-verifica los flujos en una base temporal, sin tocar datos del negocio.
-Los gastos operativos existentes no generan retiros automáticamente: si salen
-del cajón hay que registrar el retiro correspondiente en Caja.
-
-### Saldo anterior y extracciones autorizadas
-
-Cada apertura requiere un conteo manual. El servidor compara ese importe con el
-último cierre de la misma sucursal, descontando las extracciones posteriores.
-El conteo ingresado se convierte en el fondo inicial del nuevo turno.
-
-El botón **Extracción** está disponible para administradores con la caja abierta o cerrada y siempre
-exige una **Clave de administrador**, configurable únicamente por administradores
-en **Equipo** (6 a 64 caracteres, con confirmación). Se almacena un hash con salt,
-nunca la clave en texto. Cinco errores bloquean nuevos intentos del usuario por
-15 minutos. El permiso de Caja más una clave válida autoriza la operación.
-
-Los retiros de efectivo pasan exclusivamente por Extracción, con importe,
-monto que queda en caja y motivo. Ese monto debe coincidir con el disponible
-menos lo retirado. Se conserva quién realizó la operación, fecha, sucursal y
-estado de caja.
-Con caja abierta se descuenta del arqueo; con caja cerrada se conserva intacto
-el cierre y se descuenta del saldo para la próxima apertura. No se puede retirar
-más dinero que el disponible. Los reintentos de la misma solicitud no duplican
-la extracción.
+Para abrir se carga el conteo de efectivo; para cerrar, también. No hay motivos,
+efectivo esperado, horarios, extracciones ni traspasos. Cada caja tiene un turno
+abierto como máximo y las ventas manuales requieren caja abierta. El detalle está en
+[CAJA-PROCEDIMIENTO.md](CAJA-PROCEDIMIENTO.md). `pnpm test:caja` prueba la caja en
+una base temporal.
 
 ## Alertas de stock y reglas de precio
 
@@ -273,10 +229,8 @@ stock se crean sin borrar ventas, productos ni existencias. No ejecutar
 `db:seed` ni `dev:setup` en producción. Las migraciones detienen el despliegue
 si una modificación falla por una causa distinta de una columna ya existente.
 
-Tras publicar, un administrador debe configurar la Clave de administrador en
-Equipo, revisar las reglas de precios y alertas en Stock y abrir la caja de
-cada sucursal antes de cobrar. Las cajas locales de prueba no se copian a
-producción; el saldo inicial real se carga en la primera apertura.
+Tras publicar, un administrador debe revisar las reglas de precios y alertas en Stock.
+Las cajas locales de prueba no se copian a producción.
 
 Los traslados de la barra lateral se consultan con Ver movimiento. El detalle
 muestra origen, destino, fecha y hora, usuario y código, nombre y cantidades
