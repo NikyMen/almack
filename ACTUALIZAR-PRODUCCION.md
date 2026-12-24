@@ -1,145 +1,113 @@
-# Actualizar producción con un release (VPS + PM2)
+# Actualizar producción (VPS + systemd)
 
-Supone la instalación de [DEPLOY.md](DEPLOY.md): repo clonado en `/var/www/almack`,
-proceso PM2 `almack` en el puerto 3400 y base en archivo. Hacelo con el local cerrado:
-el sitio queda caído unos minutos.
+Cada versión va en su propia carpeta dentro de `releases/`. La versión nueva se prepara al lado de la
+que está funcionando y al final se cambia el servicio: el corte es solo el reinicio. Los datos del
+servidor están en [DEPLOY.md](DEPLOY.md).
 
-## 1. Crear el release en GitHub
+Hacelo con el local cerrado, así el respaldo queda exacto.
 
-1. Abrir https://github.com/NikyMen/almack/releases/new
-2. **Choose a tag** → escribir `v1.1.0` → **Create new tag**.
-3. **Target**: `main`. Título: `v1.1.0 - Caja simplificada`.
-4. **Publish release**.
-
-## 2. Entrar al VPS y mirar qué hay
+## 1. Entrar
 
 ```bash
 ssh -p 22022 root@143.95.186.116
 ```
 
 ```bash
-pm2 describe almack | grep -E "status|exec cwd"
+su - deploy
 ```
 
-Si no aparece, la app corre con otro usuario (ver DEPLOY.md). Entrá a la carpeta que muestra
-`exec cwd`; en esta guía es `/var/www/almack`:
+## 2. Preparar la versión nueva (el sitio sigue andando)
+
+Swap temporal, para que la compilación no deje sin memoria a las otras apps del servidor:
 
 ```bash
-cd /var/www/almack
+sudo fallocate -l 2G /swap-almack && sudo chmod 600 /swap-almack && sudo mkswap /swap-almack && sudo swapon /swap-almack && free -m
 ```
 
-```bash
-git status --short
-```
-
-No debería listar archivos modificados. Si lista alguno, frená y revisalo antes de seguir.
+Poné el nombre de la versión en la primera línea y pegá el bloque siguiente entero. Si un paso falla, se detiene.
 
 ```bash
-git rev-parse HEAD | tee ~/almack-version-anterior.txt
-```
-
-Es la versión a la que volvés si algo falla.
-
-```bash
-grep TURSO_DATABASE_URL .env
-```
-
-Si no muestra nada o muestra `file:gestoria.db`, la base es `gestoria.db`. Si apunta a
-otro archivo, respaldá ese en el paso 3. Si apunta a una base remota (`libsql://`),
-respaldala desde su panel.
-
-## 3. Parar la app y respaldar
-
-```bash
-pm2 stop almack
+V=2026-12-24-caja-stock
 ```
 
 ```bash
-mkdir -p ~/respaldos/antes-v1.1.0 && cp -a gestoria.db* .env ~/respaldos/antes-v1.1.0/
+(
+set -e
+cd /home/deploy/apps/almack
+git clone --branch main https://github.com/NikyMen/almack.git "releases/$V"
+cd "releases/$V"
+ln -s ../../shared/.env.production .env.production
+ln -s ../../shared/.wa-auth .wa-auth
+ln -s ../../shared/uploads uploads
+pnpm install --frozen-lockfile
+node --env-file=.env.production scripts/respaldar-base.mjs "../../backups/antes-$V.db"
+node --env-file=.env.production --import tsx src/db/migrate.ts
+pnpm build
+echo "VERSIÓN LISTA: $V"
+)
 ```
+
+- El respaldo copia la base de Turso a `backups/` y la verifica. Tiene datos del negocio: no lo compartas.
+- La migración crea lo que falte y se puede repetir. La versión anterior sigue andando con esos cambios.
+- La compilación usa más de 1 GB de memoria: por eso el paso 2 activa antes un swap temporal.
+
+Si no termina en `VERSIÓN LISTA`, no sigas: el sitio quedó en la versión anterior. Para reintentar, usá
+otro nombre en `V`.
+
+## 3. Pasar a la versión nueva
 
 ```bash
-ls -lh ~/respaldos/antes-v1.1.0
+(
+set -e
+NUEVA="/home/deploy/apps/almack/releases/${V:?Falta V}"
+ANTERIOR=$(systemctl show -p WorkingDirectory --value almack)
+test -f "$NUEVA/.next/BUILD_ID"
+test "$NUEVA" != "$ANTERIOR"
+echo "$ANTERIOR" > ~/almack-version-anterior.txt
+sudo sed -i "s#$ANTERIOR#$NUEVA#g" /etc/systemd/system/almack.service
+sudo systemctl daemon-reload
+sudo systemctl restart almack
+sleep 8
+systemctl show -p WorkingDirectory --value almack
+curl -sS -o /dev/null -w "HTTP %{http_code}\n" http://127.0.0.1:3400/tienda
+)
 ```
 
-Confirmá que `gestoria.db` esté y no pese 0.
+Tiene que mostrar la carpeta nueva y `HTTP 200`.
 
-## 4. Traer el release e instalar
+## 4. Verificar
 
 ```bash
-git fetch origin --tags
+sudo journalctl -u almack -n 50 --no-pager
 ```
+
+Recargá con Ctrl+F5 todos los dispositivos que tengan el panel abierto y probá:
+
+- [ ] Entrar al panel y abrir la caja.
+- [ ] Cobrar una venta real y ver el ticket.
+- [ ] Buscar un producto en una carga de stock.
+- [ ] WhatsApp sigue conectado.
+
+Al final, sacá el swap temporal:
 
 ```bash
-git checkout v1.1.0
+sudo swapoff /swap-almack && sudo rm /swap-almack
 ```
-
-Git avisa que quedás en "detached HEAD": es lo esperado al publicar un tag.
-
-```bash
-npx -y pnpm@10 install --frozen-lockfile
-```
-
-Se usa pnpm 10 para no depender de la versión instalada en el VPS. Los `overrides` están en
-`pnpm-workspace.yaml`, que también lee pnpm 11.
-
-```bash
-node --env-file=.env --import tsx src/db/migrate.ts
-```
-
-Obligatorio: crea las tablas, índices y triggers que falten. Sin este paso la caja no carga el
-catálogo. No borra datos y se puede repetir.
-
-```bash
-npx -y pnpm@10 build
-```
-
-Si falla, **no arranques**: seguí "Volver atrás".
-
-## 5. Arrancar y verificar
-
-```bash
-pm2 start ecosystem.config.cjs --only almack && pm2 save
-```
-
-```bash
-pm2 logs almack --lines 50
-```
-
-(Ctrl+C sale de los logs sin parar la app.)
-
-```bash
-curl -sSI http://127.0.0.1:3400/tienda | head -3
-```
-
-Después, en el navegador (recargá con Ctrl+F5):
-
-- [ ] Entrar al panel.
-- [ ] Caja: solo pide el conteo para abrir.
-- [ ] Cobrar una venta real.
-- [ ] Cerrar con el conteo del cajón.
-- [ ] Ventas → Historial de caja muestra el turno.
-
-Los turnos que estaban abiertos antes de actualizar siguen abiertos y se pueden cobrar y cerrar
-normalmente.
 
 ## Volver atrás
 
 ```bash
-cd /var/www/almack && pm2 stop almack
+(
+set -e
+ANTERIOR=$(cat ~/almack-version-anterior.txt)
+ACTUAL=$(systemctl show -p WorkingDirectory --value almack)
+test -f "$ANTERIOR/.next/BUILD_ID"
+sudo sed -i "s#$ACTUAL#$ANTERIOR#g" /etc/systemd/system/almack.service
+sudo systemctl daemon-reload
+sudo systemctl restart almack
+systemctl show -p WorkingDirectory --value almack
+)
 ```
 
-```bash
-git checkout $(cat ~/almack-version-anterior.txt)
-```
-
-```bash
-npx -y pnpm@10 install --frozen-lockfile && npx -y pnpm@10 build
-```
-
-```bash
-pm2 start ecosystem.config.cjs --only almack
-```
-
-**No restaures la base** para volver atrás: lo que agrega la actualización no molesta a la
-versión anterior, y perderías las ventas hechas desde entonces. El respaldo es para el caso de que la base se dañe.
+**No restaures la base** para volver atrás: perderías las ventas hechas desde la actualización. El
+respaldo es para el caso de que los datos se dañen.

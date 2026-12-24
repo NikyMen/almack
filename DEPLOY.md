@@ -1,42 +1,47 @@
-# Deploy de Almack en el VPS (PM2)
+# Deploy de Almack
 
 Almack es una app Next.js 15 con WhatsApp (Baileys) embebido en el mismo proceso y base de
-datos libsql en archivo local. Por eso: **un solo proceso, fork, y tres rutas que
+datos libsql, en archivo local o remota en Turso (así está producción). Por eso: **un solo proceso, fork, y tres rutas que
 deben persistir**:
 
 | Ruta | Qué guarda |
 |---|---|
-| `gestoria.db` | La base entera |
+| `gestoria.db` | La base entera (solo si es en archivo) |
 | `.wa-auth/` | La sesión de WhatsApp (si no, hay que reescanear el QR) |
 | `uploads/` | Las fotos de los remitos de Compras y las imágenes de los productos |
 
-Las tres están en `.gitignore`, así que `git pull` no las toca. Si algún día
-movés la app de servidor, copiá esas tres cosas.
+Están en `.gitignore`, así que `git pull` no las toca. Si algún día
+movés la app de servidor, copiá esas rutas.
 
 ## Servidor de producción
 
-VPS de HostGator (OCI NVMe 4, São Paulo; 2 vCPU, 4 GB de RAM). El SSH **no** usa el puerto 22:
+VPS de HostGator (OCI NVMe 4, São Paulo; 2 vCPU, 4 GB de RAM, sin swap). Verificado el 24/12/2026.
 
 | Dato | Valor |
 |---|---|
-| IP | `143.95.186.116` |
-| Puerto SSH | `22022` |
-| Usuario | `root` |
+| SSH | `ssh -p 22022 root@143.95.186.116` y después `su - deploy` |
+| Proceso | servicio de systemd `almack` (**no PM2**), usuario `deploy` |
+| Escucha en | `127.0.0.1:3400` |
+| Versiones | `/home/deploy/apps/almack/releases/<versión>`; la activa figura en el servicio |
+| Datos persistentes | `/home/deploy/apps/almack/shared`: `.env.production`, `.wa-auth/`, `uploads/` |
+| Respaldos | `/home/deploy/apps/almack/backups` |
+| Base | Turso, remota (`TURSO_DATABASE_URL`); no hay `gestoria.db` en el servidor |
+| Herramientas | Node 24, pnpm 10 |
+
+En el mismo VPS corren otras apps (`repuestos-mendez` con PM2 y `refugio-camba` con systemd): no las toques.
 
 ```bash
-ssh -p 22022 root@143.95.186.116
+systemctl status almack --no-pager
+sudo journalctl -u almack -f
+sudo systemctl restart almack
 ```
 
-La contraseña se cambia desde el panel de HostGator, en Acceso SSH; no se guarda en el repo.
+**Para publicar cambios seguí [ACTUALIZAR-PRODUCCION.md](ACTUALIZAR-PRODUCCION.md).**
 
-Antes de tocar nada, ubicá la carpeta de la app y el usuario que la corre (cada usuario tiene
-su propio PM2). Los ejemplos de esta guía usan `/var/www/almack`; si `exec cwd` muestra otra
-carpeta, usá esa:
+---
 
-```bash
-pm2 describe almack | grep -E "status|exec cwd"
-ps -eo user,pid,args | grep "[n]ext"
-```
+Lo que sigue es la guía genérica para instalar Almack en **otro** servidor con PM2 y base en archivo.
+No describe producción.
 
 ## Requisitos en el VPS (una vez)
 
@@ -84,11 +89,9 @@ pm2 save                 # guarda la lista de procesos
 pm2 startup              # imprime un comando -> ejecutalo para arrancar al bootear
 ```
 
-La app queda en `http://143.95.186.116:3400` (el puerto lo fija `ecosystem.config.cjs`).
+La app queda en `http://IP_DEL_SERVIDOR:3400` (el puerto lo fija `ecosystem.config.cjs`).
 
-## Redeploys (cuando hacés cambios)
-
-Para publicar por release, con respaldo y vuelta atrás: [ACTUALIZAR-PRODUCCION.md](ACTUALIZAR-PRODUCCION.md).
+## Redeploys con PM2 (no es producción)
 
 ```bash
 cd /var/www/almack
