@@ -13,7 +13,8 @@ export type DatosCaja = {
   productos: ProductoCaja[];
   condiciones: Record<number, CondicionPOS>;
   promociones: Promocion[];
-  estado: EstadoCaja;
+  /** Solo para administración; al resto le llega null. */
+  estado: EstadoCaja | null;
 };
 /** Respuesta del servidor: el catálogo entero (`completo`) o solo lo que cambió. */
 export type CambiosCaja = DatosCaja & { completo: boolean; quitados: number[] };

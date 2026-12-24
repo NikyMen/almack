@@ -17,7 +17,7 @@ export async function sincronizarCaja(cajaId: number, turnoId: number, cancelar:
   if (!r.ok) throw new Error((await r.json().catch(() => null))?.error ?? "No se pudo cargar el catálogo.");
   const c = await r.json() as CambiosCaja;
   // JSON trae las fechas como texto.
-  c.estado = { ...c.estado, abiertoEn: fecha(c.estado.abiertoEn), ultimas: c.estado.ultimas.map(v => ({ ...v, fecha: fecha(v.fecha) })) };
+  if (c.estado) c.estado = { ...c.estado, abiertoEn: fecha(c.estado.abiertoEn), ultimas: c.estado.ultimas.map(v => ({ ...v, fecha: fecha(v.fecha) })) };
   cancelar.throwIfAborted();
   aplicar(c);
 }

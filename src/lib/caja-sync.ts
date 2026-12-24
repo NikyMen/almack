@@ -16,8 +16,10 @@ export function operaTurno(turno: Turno, usuario: UsuarioActual) {
  * Lo que la caja necesita para vender. Sin `desde` (o si la base se restauró a
  * una versión anterior) va el catálogo activo entero; con `desde`, solo los
  * productos que cambiaron después de esa versión.
+ * `conEstado` va solo para administración: quien cierra la caja no debe ver
+ * cuánto efectivo se espera antes de contarlo.
  */
-export async function cambiosCaja(turno: Turno, desde: number | null): Promise<CambiosCaja> {
+export async function cambiosCaja(turno: Turno, desde: number | null, conEstado: boolean): Promise<CambiosCaja> {
   // La versión se lee primero: lo que cambie mientras tanto vuelve a venir en el próximo pedido.
   const { rows } = await client.execute("SELECT version FROM app_revision WHERE id = 1");
   const version = Number(rows[0]?.version ?? 0);
@@ -35,7 +37,7 @@ export async function cambiosCaja(turno: Turno, desde: number | null): Promise<C
     esMayorista ? db.select().from(productoMayorista).where(parcial ? inArray(productoMayorista.productoId, cambiados) : undefined) : Promise.resolve([]),
     // Las promociones son minoristas: la caja mayorista no las usa.
     esMayorista ? Promise.resolve([]) : db.select().from(promociones).where(eq(promociones.activa, true)).orderBy(promociones.id),
-    estadoCaja(turno),
+    conEstado ? estadoCaja(turno) : Promise.resolve(null),
   ]);
   return {
     turnoId: turno.id, version, completo: !parcial, estado, promociones: activas,

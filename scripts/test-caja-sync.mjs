@@ -21,7 +21,7 @@ insert into productos(id,sku,nombre,precio_venta,precio_compra,stock) values(1,'
 insert into stock_sucursal(producto_id,sucursal_id,cantidad) values(1,50,10),(1,51,20),(2,50,5);`);
 await abrirCaja(50, "Ana", 0, { usuario: "ana", cajaId: 50 });
 const turno = await cajaAbierta(50, undefined, 50);
-const pedir = async d => { const c = await cambiosCaja(turno, d?.version ?? null); return [c, aplicarCambios(d, c)]; };
+const pedir = async d => { const c = await cambiosCaja(turno, d?.version ?? null, true); return [c, aplicarCambios(d, c)]; };
 
 let [c, d] = await pedir(null);
 assert.equal(c.completo, true);
@@ -55,14 +55,14 @@ await q("delete from stock_sucursal where producto_id=1 and sucursal_id=50");
 assert.equal(d.productos.find(p => p.id === 1).stock, 0);
 const mayor = { ...turno, perfilConfig: JSON.stringify({ venta: "mayorista", minimoCompra: 0 }) };
 await q("insert into producto_mayorista(producto_id,minimo) values(3,6)");
-let m = aplicarCambios(d, await cambiosCaja(mayor, d.version));
+let m = aplicarCambios(d, await cambiosCaja(mayor, d.version, true));
 assert.equal(m.condiciones[3].minimo, 6);
 await q("delete from producto_mayorista where producto_id=3");
-m = aplicarCambios(m, await cambiosCaja(mayor, m.version));
+m = aplicarCambios(m, await cambiosCaja(mayor, m.version, true));
 assert.equal(m.condiciones[3], undefined);
 
 // Una base restaurada (versión menor) devuelve el catálogo completo.
-c = await cambiosCaja(turno, d.version + 100000);
+c = await cambiosCaja(turno, d.version + 100000, true);
 assert.equal(c.completo, true);
 assert.equal(aplicarCambios({ ...d, version: d.version + 100000 }, c).productos.length, 3);
 
@@ -72,6 +72,12 @@ await q("insert into promociones(nombre,tipo,activa,porcentaje) values('Diez','t
 const local = elegirPromocion(d.promociones, [{ productoId: 1, cantidad: 2, precio: 150 }]).quote;
 assert.deepEqual(local, (await mejorPromocion([{ productoId: 1, cantidad: 2 }])).quote);
 assert.equal(local.total, 240);
+
+// Quien no es administrador recibe el catálogo pero nunca el estado de la caja.
+c = await cambiosCaja(turno, null, false);
+assert.equal(c.estado, null);
+assert.equal(c.productos.length, 3);
+assert.equal(aplicarCambios(d, { ...await cambiosCaja(turno, d.version, false) }).estado, null);
 
 // Permisos y repetición de la instalación.
 assert.equal(operaTurno(turno, { rol: "miembro", usuario: "luis", nombre: "Ana" }), false);

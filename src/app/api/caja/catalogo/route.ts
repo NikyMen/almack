@@ -19,5 +19,5 @@ export async function GET(req: Request) {
   const turno = sucursalId ? await cajaAbierta(sucursalId, undefined, cajaId) : null;
   if (!turno) return NextResponse.json({ error: "La caja está cerrada. Actualizá la pantalla." }, { status: 409 });
   if (!operaTurno(turno, usuario)) return NextResponse.json({ error: "La caja está asignada a otro responsable." }, { status: 403 });
-  return NextResponse.json(await cambiosCaja(turno, desde), { headers: { "Cache-Control": "no-store" } });
+  return NextResponse.json(await cambiosCaja(turno, desde, usuario.rol === "admin"), { headers: { "Cache-Control": "no-store" } });
 }

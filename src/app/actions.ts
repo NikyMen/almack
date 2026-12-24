@@ -390,7 +390,7 @@ export async function cobrarVenta(
       // La venta ya está guardada: si esto falla, la caja se pone al día sola.
       try {
         const turno = await cajaAbierta(sucursalId, undefined, opts.cajaId);
-        if (turno && operaTurno(turno, usuario)) caja = await cambiosCaja(turno, opts.version!);
+        if (turno && operaTurno(turno, usuario)) caja = await cambiosCaja(turno, opts.version!, usuario.rol === "admin");
       } catch (e) { console.error("No se pudieron leer los cambios de la caja", e); }
     }
     return { ok: true as const, caja, ...resultado, efectivoAntes: usuario.rol === "admin" ? resultado.efectivoAntes : null, efectivoDespues: usuario.rol === "admin" ? resultado.efectivoDespues : null };
