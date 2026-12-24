@@ -13,6 +13,31 @@ deben persistir**:
 Las tres están en `.gitignore`, así que `git pull` no las toca. Si algún día
 movés la app de servidor, copiá esas tres cosas.
 
+## Servidor de producción
+
+VPS de HostGator (OCI NVMe 4, São Paulo; 2 vCPU, 4 GB de RAM). El SSH **no** usa el puerto 22:
+
+| Dato | Valor |
+|---|---|
+| IP | `143.95.186.116` |
+| Puerto SSH | `22022` |
+| Usuario | `root` |
+
+```bash
+ssh -p 22022 root@143.95.186.116
+```
+
+La contraseña se cambia desde el panel de HostGator, en Acceso SSH; no se guarda en el repo.
+
+Antes de tocar nada, ubicá la carpeta de la app y el usuario que la corre (cada usuario tiene
+su propio PM2). Los ejemplos de esta guía usan `/var/www/almack`; si `exec cwd` muestra otra
+carpeta, usá esa:
+
+```bash
+pm2 describe almack | grep -E "status|exec cwd"
+ps -eo user,pid,args | grep "[n]ext"
+```
+
 ## Requisitos en el VPS (una vez)
 
 ```bash
@@ -59,7 +84,7 @@ pm2 save                 # guarda la lista de procesos
 pm2 startup              # imprime un comando -> ejecutalo para arrancar al bootear
 ```
 
-La app queda en `http://IP_DEL_VPS:3400` (el puerto lo fija `ecosystem.config.cjs`).
+La app queda en `http://143.95.186.116:3400` (el puerto lo fija `ecosystem.config.cjs`).
 
 ## Redeploys (cuando hacés cambios)
 
@@ -92,7 +117,11 @@ La única excepción es `localhost`, que el navegador considera seguro igual.
 
 ## Cómo llega el tráfico (importante)
 
-En este VPS conviven varios sitios y **el HTTPS no lo maneja nginx**:
+> **Sin verificar en el servidor actual.** Esta sección describe el VPS anterior
+> (`72.60.15.125`). Al 24/12/2026 el dominio `almack.consultoriadigital.io` todavía
+> resolvía a esa IP. Confirmá cómo se publica la app en el VPS nuevo antes de usarla.
+
+En el VPS anterior conviven varios sitios y **el HTTPS no lo maneja nginx**:
 
 | Puerto | Quién lo tiene |
 |---|---|

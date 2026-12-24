@@ -14,8 +14,15 @@ el sitio queda caído unos minutos.
 ## 2. Entrar al VPS y mirar qué hay
 
 ```bash
-ssh root@IP_DEL_VPS
+ssh -p 22022 root@143.95.186.116
 ```
+
+```bash
+pm2 describe almack | grep -E "status|exec cwd"
+```
+
+Si no aparece, la app corre con otro usuario (ver DEPLOY.md). Entrá a la carpeta que muestra
+`exec cwd`; en esta guía es `/var/www/almack`:
 
 ```bash
 cd /var/www/almack
@@ -102,7 +109,7 @@ pm2 logs almack --lines 50
 (Ctrl+C sale de los logs sin parar la app.)
 
 ```bash
-curl -sSI https://almack.consultoriadigital.io/tienda | head -3
+curl -sSI http://127.0.0.1:3400/tienda | head -3
 ```
 
 Después, en el navegador (recargá con Ctrl+F5):
