@@ -5,7 +5,7 @@ if (!/^file:caja-test-[a-f0-9-]+\.db$/.test(process.env.TURSO_DATABASE_URL ?? ""
 const { db, client, sucursales, cajas, productos, stockSucursal, ventas, promociones, cambiosPrecio, ventaItems, cajaPerfiles, cajaAccesos, cajaTraspasos, productoMayorista } = await import('../src/db/index.ts');
 const { validarCondiciones, precioMayorista, problemaLinea } = await import('../src/lib/mayorista.ts');
 const { cajaDDL } = await import('../src/db/caja-ddl.ts');
-const { abrirCaja, cerrarCaja, cajasConAcceso, tieneAccesoCaja, devolverVenta, venderEnCaja, resumenCaja, validarMonto, cajaAbierta } = await import('../src/lib/caja.ts');
+const { abrirCaja, cerrarCaja, cajasConAcceso, tieneAccesoCaja, devolverVenta, venderEnCaja, resumenCaja, estadoCaja, validarMonto, cajaAbierta } = await import('../src/lib/caja.ts');
 const { validarConfigCaja, leerConfigCaja } = await import('../src/lib/caja-config.ts');
 const { eq } = await import('drizzle-orm');
 const turnoDe = async id => (await client.execute(`SELECT * FROM caja_turnos WHERE id=${id}`)).rows[0];
@@ -45,8 +45,13 @@ CREATE TABLE cambios_precio(id INTEGER PRIMARY KEY, venta_id INTEGER NOT NULL, s
   await venderEnCaja(1,'Ana',[{productoId:1,cantidad:1}],'qr');
   await assert.rejects(venderEnCaja(1,'Luis',[{productoId:1,cantidad:1}],'efectivo',{usuario:'luis',cajaId:1}), /otro responsable/);
   await venderEnCaja(1,'Admin',[{productoId:1,cantidad:1}],'tarjeta',{usuario:'admin',administrador:true,cajaId:1});
+  // Estado de caja: suma todos los medios, pero solo el efectivo mueve el fondo.
+  const verEstado = async () => { const e = await estadoCaja(await cajaAbierta(1)); return [e.fondoInicial,e.fondoActual,e.vendido,e.cantidad,e.ultimas.length]; };
+  assert.deepEqual(await verEstado(),[100,150,100,3,3]);
   await devolverVenta(1,efectivo.ventaId,'Ana','Producto devuelto');
   assert.equal((await resumenCaja(await cajaAbierta(1))).esperado,100);
+  // La venta devuelta deja de figurar en el estado de caja y su efectivo sale del fondo.
+  assert.deepEqual(await verEstado(),[100,100,50,2,2]);
   await assert.rejects(cerrarCaja(1,turno.id,'Ana',NaN), /importe válido/);
   await assert.rejects(cerrarCaja(1,turno.id,'Luis',90), /otro responsable/);
   // Cierra con diferencia, sin motivo ni alertas.

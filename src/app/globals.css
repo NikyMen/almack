@@ -144,3 +144,21 @@ h1, h2, h3, .font-display {
 @media (max-width: 1023px) and (max-height: 600px) {
   .overlay .sheet { border-radius: 1rem; }
 }
+
+/* Panel "Estado caja": entrada escalonada y un detalle propio por tarjeta. */
+@media (prefers-reduced-motion: no-preference) {
+  .caja-panel { animation: caja-panel 180ms ease-out; }
+  .caja-tarjeta { animation: caja-tarjeta 320ms cubic-bezier(0.2, 0.9, 0.3, 1.2) backwards; }
+  .caja-barra { transform-origin: left; animation: caja-barra 700ms 200ms ease-out backwards; }
+  .caja-candado { animation: caja-candado 500ms 350ms ease-in-out; }
+  .caja-salto { animation: caja-salto 450ms ease-out; }
+  .caja-fila { animation: caja-fila 350ms ease-out; }
+  .caja-pulso { animation: caja-pulso 2s ease-out infinite; }
+}
+@keyframes caja-panel { from { opacity: 0; transform: translateY(-8px); } }
+@keyframes caja-tarjeta { from { opacity: 0; transform: translateY(-10px) scale(0.96); } }
+@keyframes caja-barra { from { transform: scaleX(0); } }
+@keyframes caja-candado { 25% { transform: rotate(-14deg); } 60% { transform: rotate(10deg); } }
+@keyframes caja-salto { 40% { transform: scale(1.08); } }
+@keyframes caja-fila { from { opacity: 0; transform: translateX(12px); } }
+@keyframes caja-pulso { from { box-shadow: 0 0 0 0 rgb(124 58 237 / 0.5); } 70%, to { box-shadow: 0 0 0 6px rgb(124 58 237 / 0); } }

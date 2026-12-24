@@ -212,11 +212,16 @@ export function CajaPOS({ productos, cajaId, mayorista = null }: { productos: Pr
 
   const panelPedido = (
     <>
-      <div className="mb-3 flex items-center gap-2 border-b border-slate-100 pb-3">
+      <div className="mb-3 flex flex-wrap items-center gap-2 border-b border-slate-100 pb-3">
         <ShoppingCart className="h-4 w-4 text-slate-500" />
         <h2 className="font-semibold">Pedido</h2>
         {mayorista && <span className="badge bg-navy text-white"><Boxes className="mr-1 h-3 w-3" />Mayorista</span>}
-        {unidades > 0 && <span className="badge ml-auto bg-lime/15 text-navy">{carrito.length} productos</span>}
+        {unidades > 0 && <span className="badge hidden bg-lime/15 text-navy sm:inline-flex">{carrito.length} productos</span>}
+        <div className="ml-auto flex items-center gap-1 whitespace-nowrap">
+          <span className="text-sm text-slate-500">Total</span>
+          {carrito.length > 0 && !mayorista && <button type="button" className="group inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-emerald-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600" title="Editar monto total" aria-label="Editar monto total" onClick={() => { setEditandoPrecio({ tipo: "total" }); setAjustePorConfirmar(null); setPrecioNuevo(String(totalVisible)); setActualizarStock(false); setNombrePromocion(""); setProductosPromocion(carrito.map(l => l.producto.id)); setError(""); }}><Pencil className="h-4 w-4 transition-transform group-hover:scale-110" /></button>}
+          <span className="text-3xl font-bold leading-none tabular-nums text-brand-600">{money(totalVisible)}</span>
+        </div>
       </div>
 
       {carrito.length === 0 ? (
@@ -273,10 +278,6 @@ export function CajaPOS({ productos, cajaId, mayorista = null }: { productos: Pr
       <div className="mt-4 border-t border-slate-100 pt-3">
         {!ajusteActivo && promocion && <p className="mb-2 text-sm text-emerald-700">{promocion.description}{promocion.discount > 0 ? ` · -${money(promocion.discount)}` : ""}</p>}
         {ajusteActivo && <div className="mb-2 flex items-center justify-between gap-2 text-xs text-emerald-700"><span>Cambio de precio pendiente · se aplicará al cobrar</span><button type="button" className="underline" onClick={() => setAjustePrecio(null)}>Quitar</button></div>}
-        <div className="mb-3 flex items-end justify-between">
-          <span className="flex items-center gap-1 text-sm text-slate-500">Total{carrito.length > 0 && !mayorista && <button type="button" className="group inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-emerald-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600" title="Editar monto total" aria-label="Editar monto total" onClick={() => { setEditandoPrecio({ tipo: "total" }); setAjustePorConfirmar(null); setPrecioNuevo(String(totalVisible)); setActualizarStock(false); setNombrePromocion(""); setProductosPromocion(carrito.map(l => l.producto.id)); setError(""); }}><Pencil className="h-4 w-4 transition-transform group-hover:scale-110" /></button>}</span>
-          <span className="text-2xl font-bold tabular-nums text-navy">{money(totalVisible)}</span>
-        </div>
         <div className="flex gap-2">
           <button className="btn-primary flex-1 justify-center py-3 text-base" disabled={carrito.length === 0 || pendiente || problemas.length > 0} onClick={cobrar}>
             {pendiente ? <Loader2 className="h-5 w-5 animate-spin" /> : "Cobrar"}

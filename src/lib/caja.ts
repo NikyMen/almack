@@ -67,6 +67,21 @@ export async function resumenCaja(turno: Turno, executor: CajaTx | typeof db = d
   const efectivo = redondear(cobros.find(c => c.medio === "efectivo")?.total ?? 0);
   return { cobros, efectivo, esperado: redondear(turno.fondoInicial + efectivo + neto) };
 }
+// Lo que muestra "Estado caja" durante el turno. Las ventas devueltas no cuentan como vendidas.
+export async function estadoCaja(turno: Turno) {
+  const vigentes = and(eq(ventas.cajaTurnoId, turno.id), eq(ventas.estado, "completada"));
+  const [medios, ultimas, resumen] = await Promise.all([
+    db.select({ medio: ventas.medioPago, total: sql<number>`coalesce(sum(${ventas.total}),0)`, cantidad: sql<number>`count(*)` }).from(ventas).where(vigentes).groupBy(ventas.medioPago),
+    db.select({ id: ventas.id, total: ventas.total, fecha: ventas.fecha }).from(ventas).where(vigentes).orderBy(desc(ventas.id)).limit(3),
+    resumenCaja(turno),
+  ]);
+  return {
+    abiertoEn: turno.abiertoEn, fondoInicial: turno.fondoInicial, fondoActual: resumen.esperado,
+    vendido: redondear(medios.reduce((a, m) => a + m.total, 0)), cantidad: medios.reduce((a, m) => a + m.cantidad, 0),
+    medios, ultimas,
+  };
+}
+export type EstadoCaja = Awaited<ReturnType<typeof estadoCaja>>;
 // La caja arranca con lo que se contó, sin compararlo con el cierre anterior.
 export async function abrirCaja(sucursalId: number, responsable: string, contado: number, opciones: { usuario?: string; usuarioId?: number; cajaId?: number } = {}) {
   const usuario = opciones.usuario ?? responsable;

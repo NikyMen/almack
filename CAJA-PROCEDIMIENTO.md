@@ -13,6 +13,8 @@ La caja arranca con ese monto. No se compara en pantalla con el cierre anterior 
 
 **Buscar productos** (o escanear), revisar el pedido y **Cobrar** con efectivo, QR o tarjeta.
 
+**Estado caja** (arriba a la derecha) muestra las ventas del turno, el fondo inicial, el fondo actual (efectivo) y las últimas 3 ventas. Queda abierto mientras se sigue vendiendo, hasta tocar la X.
+
 ## Cerrar
 
 1. Tocar **Cerrar caja**.
