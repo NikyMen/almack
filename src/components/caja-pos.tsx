@@ -7,30 +7,42 @@ import {
   Search, Plus, Minus, Trash2, ShoppingCart, Loader2, CheckCircle2, Zap, Camera, ChevronUp, X, Pencil, TriangleAlert,
   ListFilter, Boxes,
 } from "lucide-react";
-import type { Producto } from "@/db/schema";
 import { money, moneyPreciso } from "@/lib/format";
 import { cobrarVenta } from "@/app/actions";
 import { ETIQUETA_MEDIO, type MedioPago } from "@/lib/medios-pago";
 import { useAjustes } from "@/lib/ajustes";
 import { useNav } from "@/components/nav-context";
-import { useCarrito, type Linea } from "@/components/carrito";
+import { useCarrito, type Linea as LineaCarrito } from "@/components/carrito";
 import { SelectorPago } from "@/components/selector-pago";
 import { BarcodeScanner } from "@/components/barcode-scanner";
-import { usePromocionAutomatica } from "@/components/use-promocion-automatica";
+import { elegirPromocion } from "@/lib/promocion-calculo";
+import type { CondicionPOS, ProductoCaja } from "@/lib/caja-catalogo";
+import { TABLAS_CAJA } from "@/lib/revision-rutas";
+import { sincronizarCaja, useDatosCaja } from "@/store/caja";
+import { useRevision } from "@/store/revision";
 import type { AjustePrecio } from "@/lib/caja";
 import { ajusteVigente } from "@/lib/ajuste-carrito";
 import { RightDrawer } from "@/components/right-drawer";
-import { precioMayorista, proximaEscala, problemaLinea, problemaTotal, type Escala } from "@/lib/mayorista";
+import { precioMayorista, proximaEscala, problemaLinea, problemaTotal } from "@/lib/mayorista";
 
 type Ticket = { ventaId: number; total: number; items: number; medioPago: MedioPago; efectivoRecibido: number | null; vuelto: number | null };
 
-export type CondicionPOS = { escalas: Escala[]; minimo: number; unidadesBulto: number; soloBulto: boolean };
-export type MayoristaPOS = { minimoCompra: number; condiciones: Record<number, CondicionPOS> };
+const versionCaja = (tablas: Record<string, number>) => Math.max(0, ...TABLAS_CAJA.map(t => tablas[t] ?? 0));
+type Linea = LineaCarrito<ProductoCaja>;
+const SIN_PRODUCTOS: ProductoCaja[] = [];
 
-const pasoBase = (p: Producto) => (p.unidadMedida === "kg" ? 0.1 : 1);
-const unidadCorta = (p: Producto) => (p.unidadMedida === "kg" ? "kg" : "u");
+const pasoBase = (p: ProductoCaja) => (p.unidadMedida === "kg" ? 0.1 : 1);
+const unidadCorta = (p: ProductoCaja) => (p.unidadMedida === "kg" ? "kg" : "u");
 
-export function CajaPOS({ productos, cajaId, mayorista = null }: { productos: Producto[]; cajaId: number; mayorista?: MayoristaPOS | null }) {
+// `minimoCompra` null = caja minorista. El catálogo se pide una vez por turno y
+// después solo llegan los productos que cambian (ver src/lib/caja-sync.ts).
+export function CajaPOS({ cajaId, turnoId, minimoCompra }: { cajaId: number; turnoId: number; minimoCompra: number | null }) {
+  const datos = useDatosCaja(s => s.datos?.turnoId === turnoId ? s.datos : null);
+  const productos = datos?.productos ?? SIN_PRODUCTOS;
+  const condiciones = datos?.condiciones;
+  const mayorista = useMemo(() => minimoCompra === null ? null : { minimoCompra, condiciones: condiciones ?? {} }, [minimoCompra, condiciones]);
+  const listo = datos !== null;
+  const [errorCatalogo, setErrorCatalogo] = useState("");
   const [busqueda, setBusqueda] = useState("");
   const [ticket, setTicket] = useState<Ticket | null>(null);
   const [eligiendoPago, setEligiendoPago] = useState(false);
@@ -53,12 +65,12 @@ export function CajaPOS({ productos, cajaId, mayorista = null }: { productos: Pr
   const [ajustes, setAjustes] = useAjustes();
   const { configAbierta, menuAbierto } = useNav();
   const permitirSinStock = ajustes.permitirSinStock;
-  const condicion = useCallback((p: Producto) => mayorista?.condiciones[p.id] ?? null, [mayorista]);
+  const condicion = useCallback((p: ProductoCaja) => mayorista?.condiciones[p.id] ?? null, [mayorista]);
   // Mayorista: con bulto se suma de a un bulto; al agregar se arranca desde el mínimo válido.
-  const pasoDe = useCallback((p: Producto) => condicion(p)?.unidadesBulto || pasoBase(p), [condicion]);
+  const pasoDe = useCallback((p: ProductoCaja) => condicion(p)?.unidadesBulto || pasoBase(p), [condicion]);
   const reglasCantidad = useMemo(() => mayorista ? {
     paso: pasoDe,
-    inicial: (p: Producto) => {
+    inicial: (p: ProductoCaja) => {
       const c = condicion(p);
       if (!c) return 1;
       const base = Math.max(c.minimo, c.unidadesBulto || 1);
@@ -67,10 +79,48 @@ export function CajaPOS({ productos, cajaId, mayorista = null }: { productos: Pr
   } : undefined, [mayorista, condicion, pasoDe]);
   const {
     carrito, error, setError, enCarrito, total, unidades,
-    agregar, cambiarCantidad, quitar, vaciar, buscar, agregarPorCodigo, items,
+    agregar, cambiarCantidad, quitar, vaciar, buscar, agregarPorCodigo: agregarCodigo, items,
   } = useCarrito(productos, permitirSinStock, reglasCantidad);
   // Las promociones son minoristas: la caja mayorista no las cotiza.
-  const promocion = usePromocionAutomatica(mayorista ? [] : carrito.map(l => ({ productoId: l.producto.id, cantidad: l.cantidad })));
+  // Se calcula acá para no esperar al servidor, que igual decide al cobrar.
+  const promociones = datos?.promociones;
+  const promocion = useMemo(() => mayorista || !promociones ? null
+    : elegirPromocion(promociones, carrito.map(l => ({ productoId: l.producto.id, cantidad: l.cantidad, precio: l.producto.precioVenta })))?.quote ?? null, [mayorista, promociones, carrito]);
+
+  // Un pedido por vez. Al salir de esta caja se cancela: su respuesta tardía no
+  // tiene que pisar el catálogo de la caja siguiente.
+  const pedidoCatalogo = useRef<AbortController | null>(null);
+  const sincronizar = useCallback(async () => {
+    if (pedidoCatalogo.current) return;
+    const control = pedidoCatalogo.current = new AbortController();
+    setErrorCatalogo("");
+    try {
+      // Si cambió algo más mientras se pedía, se vuelve a pedir (con tope).
+      for (let i = 0; i < 3; i++) {
+        await sincronizarCaja(cajaId, turnoId, control.signal);
+        if (versionCaja(useRevision.getState().tablas) <= (useDatosCaja.getState().datos?.version ?? 0)) break;
+      }
+    } catch (e) {
+      if (!control.signal.aborted) setErrorCatalogo(e instanceof Error && e.name === "Error" ? e.message : "No se pudo cargar el catálogo. Revisá la conexión.");
+    } finally { if (pedidoCatalogo.current === control) pedidoCatalogo.current = null; }
+  }, [cajaId, turnoId]);
+  useEffect(() => {
+    void sincronizar();
+    return () => { pedidoCatalogo.current?.abort(); pedidoCatalogo.current = null; };
+  }, [sincronizar]);
+  // La venta propia ya trae sus cambios: solo se piden los que vienen de afuera.
+  const versionServidor = useRevision(s => versionCaja(s.tablas));
+  const versionPropia = datos?.version ?? 0;
+  useEffect(() => { if (listo && !pendiente && versionServidor > versionPropia) void sincronizar(); }, [listo, pendiente, versionServidor, versionPropia, sincronizar]);
+
+  // Lo que se escanea antes de que llegue el catálogo se agrega cuando llega.
+  const enEspera = useRef<string[]>([]);
+  const agregarPorCodigo = useCallback((codigo: string) => {
+    if (listo) agregarCodigo(codigo); else enEspera.current.push(codigo);
+  }, [listo, agregarCodigo]);
+  useEffect(() => {
+    if (listo) for (const codigo of enEspera.current.splice(0)) agregarCodigo(codigo);
+  }, [listo, agregarCodigo]);
   const firmaCarrito = carrito.map(l => `${l.producto.id}:${l.cantidad}`).join("|");
   const ajusteActivo = ajusteVigente(ajustePrecio, firmaAjuste, firmaCarrito, carrito.map(l => l.producto.id));
   useEffect(() => { if (ajustePrecio && !ajusteActivo) setAjustePrecio(null); }, [ajustePrecio, ajusteActivo]);
@@ -197,16 +247,17 @@ export function CajaPOS({ productos, cajaId, mayorista = null }: { productos: Pr
     const pedido = items();
     const unidadesPedido = unidades;
     startTransition(async () => {
-      const r = await cobrarVenta(pedido, medioPago, { permitirSinStock, efectivoRecibido, ajustePrecio: ajusteActivo ?? undefined, cajaId });
+      const r = await cobrarVenta(pedido, medioPago, { permitirSinStock, efectivoRecibido, ajustePrecio: ajusteActivo ?? undefined, cajaId, version: useDatosCaja.getState().datos?.version });
       if (!r.ok) return setError(r.error);
       setTicket({ ventaId: r.ventaId, total: r.total, items: unidadesPedido, medioPago, efectivoRecibido: r.efectivoRecibido, vuelto: r.vuelto });
+      if (r.caja) useDatosCaja.getState().aplicar(r.caja);
       vaciar();
       setAjustePrecio(null);
       setBusqueda("");
       setEligiendoPago(false);
       setPedidoAbierto(false);
-      // cobrarVenta ya revalida /admin/caja y la respuesta trae la página actualizada:
-      // un router.refresh() acá volvía a renderizarla entera (catálogo incluido).
+      // La respuesta trae el stock vendido y el estado de caja: no hace falta
+      // refrescar la página.
     });
   }
 
@@ -250,7 +301,7 @@ export function CajaPOS({ productos, cajaId, mayorista = null }: { productos: Pr
                 <p className="text-xs text-slate-400">{money(precioItem(l))} / {l.producto.unidadMedida === "kg" ? "kg" : "u"}{mayorista && precioItem(l) < l.producto.precioVenta && <span className="ml-1 text-emerald-700">· escala mayorista</span>}</p>
                 {mayorista && <InfoMayorista linea={l} condicion={condicion(l.producto)} />}
                 {!mayorista && <button type="button" className="group mt-1 inline-flex h-7 w-7 items-center justify-center rounded-md border border-transparent text-emerald-700 transition-colors hover:border-emerald-200 hover:bg-emerald-50 hover:text-emerald-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600" title={`Editar precio de ${l.producto.nombre}`} aria-label={`Editar precio de ${l.producto.nombre}`} onClick={() => { setEditandoPrecio({ tipo: "producto", productoId: l.producto.id }); setAjustePorConfirmar(null); setPrecioNuevo(String(precioItem(l))); setActualizarStock(true); setNombrePromocion(""); setError(""); }}><Pencil className="h-4 w-4 transition-transform group-hover:scale-110" /></button>}
-                {l.producto.precioCompra <= 0 && <p className="text-xs text-amber-700">Precio de costo no cargado</p>}
+                {l.producto.sinCosto && <p className="text-xs text-amber-700">Precio de costo no cargado</p>}
               </div>
               <div className="flex items-center gap-1">
                 <button className="btn-ghost px-2 py-1.5" onClick={() => agregar(l.producto, -pasoDe(l.producto))} aria-label={condicion(l.producto)?.unidadesBulto ? "Quitar un bulto" : l.producto.unidadMedida === "kg" ? "Quitar 100 gramos" : "Quitar una unidad"}>
@@ -363,7 +414,7 @@ export function CajaPOS({ productos, cajaId, mayorista = null }: { productos: Pr
               >
                 <span className="min-h-10 shrink-0 break-words text-sm font-medium leading-5">{p.nombre}</span>
                 <span className="mt-1 shrink-0 break-all font-mono text-[11px] leading-4 text-slate-400">{p.sku}</span>
-                {p.precioCompra <= 0 && <span className="mt-1 text-xs text-amber-700">Precio de costo no cargado</span>}
+                {p.sinCosto && <span className="mt-1 text-xs text-amber-700">Precio de costo no cargado</span>}
                 <div className="mt-auto flex shrink-0 flex-wrap items-end justify-between gap-2 pt-3">
                   <span className={`text-[11px] leading-tight ${agotado ? "text-rose-500" : "text-slate-400"}`}>
                     {restante <= 0 ? `stock ${restante}` : `stock ${restante} ${p.unidadMedida === "kg" ? "kg" : "u"}`}
@@ -376,7 +427,8 @@ export function CajaPOS({ productos, cajaId, mayorista = null }: { productos: Pr
               </button>
             );
           })}
-          {filtrados.length === 0 && (
+          {!listo && <p className="col-span-full py-10 text-center text-sm text-slate-500">{errorCatalogo ? "El catálogo no está disponible." : "Cargando productos…"}</p>}
+          {listo && filtrados.length === 0 && (
             <p className="col-span-full py-10 text-center text-sm text-slate-400">
               No hay productos que coincidan con “{busqueda}”.
             </p>
@@ -387,6 +439,7 @@ export function CajaPOS({ productos, cajaId, mayorista = null }: { productos: Pr
 
   return (
     <div className="min-w-0">
+      {errorCatalogo && !listo && <div role="alert" className="mb-3 flex flex-wrap items-center gap-3 rounded-lg bg-rose-50 px-3 py-2 text-sm text-rose-700">{errorCatalogo}<button type="button" className="font-semibold underline" onClick={() => void sincronizar()}>Reintentar</button></div>}
       <div className="mb-3 flex justify-end"><button type="button" className="btn-ghost border border-slate-200 bg-white shadow-sm transition hover:border-lime hover:bg-lime/10" onClick={() => setCatalogoAbierto(true)} aria-haspopup="dialog" aria-expanded={catalogoAbierto}><ListFilter className="h-4 w-4" /> Buscar productos</button></div>
       <RightDrawer title="Productos de caja" open={catalogoAbierto} onClose={() => setCatalogoAbierto(false)} width="max-w-xl">{catalogo}</RightDrawer>
       {carrito.length === 0 && !ticket && <div className="card px-5 py-12 text-center lg:hidden"><ShoppingCart className="mx-auto h-9 w-9 text-slate-300" /><p className="mt-3 font-medium text-navy">El pedido está vacío</p><p className="mt-1 text-sm text-slate-500">Buscá un producto o escaneá su código para empezar.</p><button type="button" className="btn-primary mt-4" onClick={() => setCatalogoAbierto(true)}>Buscar productos</button></div>}
@@ -504,7 +557,7 @@ function InfoMayorista({ linea, condicion }: { linea: Linea; condicion: Condicio
   </p>;
 }
 
-function ResumenCondicion({ p, c }: { p: Producto; c: CondicionPOS }) {
+function ResumenCondicion({ p, c }: { p: ProductoCaja; c: CondicionPOS }) {
   const u = unidadCorta(p);
   const partes = [
     c.escalas.length ? `desde ${c.escalas[0].desde} ${u}: ${money(c.escalas[0].precio)}` : "",

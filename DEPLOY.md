@@ -72,7 +72,7 @@ cp gestoria.db "gestoria.db.backup-$(date +%Y%m%d-%H%M%S)"
 cp .env ".env.backup-$(date +%Y%m%d-%H%M%S)"
 git pull
 pnpm install --frozen-lockfile
-pnpm db:push        # solo si cambió el schema (es idempotente: no rompe nada)
+pnpm db:push        # siempre antes de compilar (es idempotente: no rompe nada)
 pnpm build
 pm2 start ecosystem.config.cjs --only almack
 ```

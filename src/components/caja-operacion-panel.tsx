@@ -1,6 +1,5 @@
 "use client";
 import { useState, useTransition } from "react";
-import { useRouter } from "next/navigation";
 import { operarCaja } from "@/app/caja-actions";
 
 type Props = {
@@ -14,13 +13,12 @@ export function CajaOperacionPanel({ cajaId, turno, titulo, puedeCerrar }: Props
   const [cerrando, setCerrando] = useState(false);
   const [error, setError] = useState("");
   const [ocupado, iniciar] = useTransition();
-  const router = useRouter();
   function enviar(fd: FormData) {
     setError("");
     iniciar(async () => {
       const r = await operarCaja({ operacion: turno ? "cerrar" : "abrir", cajaId, turnoId: turno?.id, monto: Number(fd.get("monto")) });
+      // operarCaja revalida la página: la respuesta ya la trae actualizada.
       if (!r.ok) setError(r.error);
-      else router.refresh();
     });
   }
   return <section className="card mb-4 overflow-hidden">

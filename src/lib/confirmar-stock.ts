@@ -1,11 +1,12 @@
 import { leerReglasStock, multiplicadorProducto, precioDesdeCosto } from "@/lib/reglas-stock";
-import { db, productos, compraLineas, compraItems, diferenciasPrecios, stockSucursal, compras, compraHistorial } from "@/db";
+import { db, productos, compraLineas, compraItems, diferenciasPrecios, compras, compraHistorial } from "@/db";
 import type { CompraLinea } from "@/db/schema";
-import { and, eq, asc, desc, sql, type SQL } from "drizzle-orm";
+import { and, eq, asc, sql, type SQL } from "drizzle-orm";
 import { fijarStockEnTx, sumarStockEnTx } from "@/lib/stock";
 import { stockDespues, type ModoStock } from "@/lib/cantidades";
 import { diferenciaCosto, type ImpactoLinea } from "@/lib/precios-stock";
 import { guardarRespaldoStock } from "@/lib/respaldos-stock";
+import { leerSituacion } from "@/lib/impactos-recepcion";
 import { aprenderLineaEnTx } from "@/lib/conocimiento-stock";
 
 export async function confirmarStockEnTransaccion({ compraId, pendientes, sucursalId, usuario, opciones }: {
@@ -26,6 +27,8 @@ export async function confirmarStockEnTransaccion({ compraId, pendientes, sucurs
     if (JSON.stringify(vigentes.slice(0, pendientes.length)) !== JSON.stringify(pendientes)) throw new Error("El borrador cambió. Volvé a revisar la carga.");
     const ids = pendientes.flatMap(l => l.productoId === null ? [] : [l.productoId]);
     if (new Set(ids).size !== ids.length) throw new Error("Un producto aparece en más de un renglón. Unificá sus cantidades antes de confirmar.");
+    // Ningún producto se repite (recién validado): se lee la situación de todos junta.
+    const situacion = await leerSituacion(pendientes, sucursalId, tx);
     for (const linea of pendientes) {
       let productoId = linea.productoId;
       const impacto = opciones.impactos?.find(i => i.lineaId === linea.id);
@@ -59,13 +62,11 @@ export async function confirmarStockEnTransaccion({ compraId, pendientes, sucurs
         creados.push(`${linea.descripcion} (#${productoId}) ${linea.modoStock === "fijar" ? "saldo" : "+"}${impacto.stockNuevo}`);
         if (sucursalId) await (linea.modoStock === "fijar" ? fijarStockEnTx(tx, productoId, sucursalId, impacto.stockNuevo) : sumarStockEnTx(tx, productoId, sucursalId, linea.cantidad));
       } else {
-        const [actual] = await tx.select().from(productos).where(eq(productos.id, productoId));
+        const actual = situacion.productos.get(productoId);
         if (!actual || !actual.activo) throw new Error("El producto ya no está disponible.");
-        const [ultima] = await tx.select().from(compraItems).where(and(eq(compraItems.productoId, productoId), sql`${compraItems.precioUnit} > 0`)).orderBy(desc(compraItems.id)).limit(1);
-        const costoAnterior = ultima?.precioUnit ?? actual.precioCompra;
+        const costoAnterior = situacion.costos.get(productoId) ?? actual.precioCompra;
         const diferencia = diferenciaCosto(costoAnterior, linea.precioUnit, actual.precioVenta, multiplicador);
-        const [local] = sucursalId ? await tx.select().from(stockSucursal).where(and(eq(stockSucursal.productoId, productoId), eq(stockSucursal.sucursalId, sucursalId))) : [];
-        const stockAnterior = sucursalId ? local?.cantidad ?? 0 : actual.stock;
+        const stockAnterior = sucursalId ? situacion.locales.get(productoId) ?? 0 : actual.stock;
         const stockNuevo = stockDespues(stockAnterior, linea.cantidad, linea.modoStock as ModoStock);
         const revisado = opciones.impactos?.find(i => i.lineaId === linea.id);
         if (!revisado || revisado.costoAnterior !== costoAnterior || revisado.ventaAnterior !== actual.precioVenta || revisado.costoNuevo !== linea.precioUnit || revisado.stockAnterior !== stockAnterior || revisado.stockNuevo !== stockNuevo || revisado.nombre !== actual.nombre || revisado.codigo !== actual.sku) throw new Error("Los precios cambiaron. Revisá y confirmá nuevamente.");
@@ -91,16 +92,6 @@ export async function confirmarStockEnTransaccion({ compraId, pendientes, sucurs
         if (Object.keys(set).length > 0) {
           const r = await tx.update(productos).set(set).where(eq(productos.id, productoId));
           if (!r.rowsAffected) {
-            throw new Error(`El producto de "${linea.descripcion}" ya no existe en el stock.`);
-          }
-        } else {
-          // Sin campos que pisar igual hay que confirmar que el producto sigue
-          // existiendo: si no, la línea sumaría stock a un id fantasma.
-          const [existe] = await tx
-            .select({ id: productos.id })
-            .from(productos)
-            .where(eq(productos.id, productoId));
-          if (!existe) {
             throw new Error(`El producto de "${linea.descripcion}" ya no existe en el stock.`);
           }
         }

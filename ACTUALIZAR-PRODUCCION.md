@@ -73,13 +73,15 @@ Git avisa que quedás en "detached HEAD": es lo esperado al publicar un tag.
 npx -y pnpm@10 install --frozen-lockfile
 ```
 
-Usá siempre pnpm 10: la versión 11 ignora los `overrides` del proyecto y la instalación falla.
+Se usa pnpm 10 para no depender de la versión instalada en el VPS. Los `overrides` están en
+`pnpm-workspace.yaml`, que también lee pnpm 11.
 
 ```bash
 node --env-file=.env --import tsx src/db/migrate.ts
 ```
 
-Esta versión no cambia tablas. El comando solo crea lo que falte si el VPS estaba atrasado.
+Obligatorio: crea las tablas, índices y triggers que falten. Sin este paso la caja no carga el
+catálogo. No borra datos y se puede repetir.
 
 ```bash
 npx -y pnpm@10 build
@@ -132,5 +134,5 @@ npx -y pnpm@10 install --frozen-lockfile && npx -y pnpm@10 build
 pm2 start ecosystem.config.cjs --only almack
 ```
 
-**No restaures la base** para volver atrás: las tablas no cambiaron y perderías las ventas
-hechas desde la actualización. El respaldo es para el caso de que la base se dañe.
+**No restaures la base** para volver atrás: lo que agrega la actualización no molesta a la
+versión anterior, y perderías las ventas hechas desde entonces. El respaldo es para el caso de que la base se dañe.

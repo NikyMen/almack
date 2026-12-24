@@ -15,7 +15,6 @@ import {
   compras,
   compraHistorial,
   compraItems,
-  stockSucursal,
   compraLineas,
   productos,
   proveedores,
@@ -39,7 +38,8 @@ import { esEstadoCompra } from "@/lib/compras";
 import { getContextoSucursal, sucursalOperativaId } from "@/lib/sucursal";
 import { proveedorIdPorNombre } from "@/lib/proveedores";
 import { leerReglasStock, multiplicadorProducto, precioDesdeCosto } from "@/lib/reglas-stock";
-import { diferenciaCosto, type ImpactoLinea } from "@/lib/precios-stock";
+import type { ImpactoLinea } from "@/lib/precios-stock";
+import { calcularImpactos } from "@/lib/impactos-recepcion";
 import type { ResumenRecepcion } from "@/lib/recepcion";
 import {
   buscarProductos,
@@ -947,11 +947,10 @@ export async function aplicarRecepcion(
   const aplicadasAhora = pendientes.slice(0, 20);
   const unidades = aplicadasAhora.reduce((n, l) => n + l.cantidad, 0);
 
-  revalidatePath("/admin/compras");
-  revalidatePath("/admin/stock");
-  revalidatePath("/admin/compras/diferencias-precios");
-  revalidatePath("/tienda");
-  revalidatePath("/");
+  // Entre tandas no se rearma la página: alcanza con hacerlo en la última.
+  if (pendientes.length === aplicadasAhora.length) {
+    for (const ruta of ["/admin/compras", "/admin/stock", "/admin/compras/diferencias-precios", "/tienda", "/"]) revalidatePath(ruta);
+  }
   return {
     ok: true as const,
     lineas: aplicadasAhora.length,
@@ -973,22 +972,7 @@ export async function impactosRecepcion(compraId: number): Promise<ImpactoLinea[
   const compra = await getCompra(compraId);
   if (!compra) throw new Error("La compra no existe.");
   const sucursalId = compra.sucursalId ?? await sucursalOperativaId();
-  const pendientes = await pendientesDe(compraId);
-  const configPrecios = await leerReglasStock();
-  const resultado: ImpactoLinea[] = [];
-  for (const linea of pendientes) {
-    const [p] = linea.productoId === null ? [] : await db.select().from(productos).where(eq(productos.id, linea.productoId));
-    const [ultima] = p ? await db.select().from(compraItems).where(and(eq(compraItems.productoId, p.id), sql`${compraItems.precioUnit} > 0`)).orderBy(desc(compraItems.id)).limit(1) : [];
-    const [local] = p && sucursalId ? await db.select().from(stockSucursal).where(and(eq(stockSucursal.productoId, p.id), eq(stockSucursal.sucursalId, sucursalId))) : [];
-    const anterior = sucursalId ? (local?.cantidad ?? 0) : (p?.stock ?? 0);
-    const costoAnterior = ultima?.precioUnit ?? p?.precioCompra ?? 0;
-    const multiplicador = multiplicadorProducto(configPrecios, linea.productoId);
-    resultado.push({ cantidad: linea.cantidad, modoStock: linea.modoStock as ModoStock, unidadMedida: linea.unidadMedida as UnidadMedida, multiplicador, precioExplicito: linea.precioVentaExplicito, ventaNueva: linea.precioVentaExplicito ? linea.precioVenta : multiplicador !== null && linea.precioUnit > 0 ? precioDesdeCosto(linea.precioUnit, multiplicador) : p?.precioVenta ?? linea.precioVenta, lineaId: linea.id, nombre: p?.nombre ?? linea.descripcion, codigo: p?.sku ?? linea.codigo,
-      stockAnterior: anterior, stockNuevo: stockDespues(anterior, linea.cantidad, linea.modoStock as ModoStock), costoAnterior,
-      costoNuevo: linea.precioUnit, ventaAnterior: p?.precioVenta ?? 0,
-      ...diferenciaCosto(costoAnterior, linea.precioUnit, p?.precioVenta ?? 0, multiplicador) });
-  }
-  return resultado;
+  return calcularImpactos(compraId, sucursalId);
 }
 
 export async function importarArchivoCompra(compraId: number, formData: FormData, modo: "reemplazar" | "agregar" = "agregar") {

@@ -1,15 +1,14 @@
 import { Suspense } from "react";
 import Link from "next/link";
-import { db, cajas, productos, cajaTurnos, productoMayorista } from "@/db";
+import { db, cajas, cajaTurnos } from "@/db";
 import { and, asc, eq } from "drizzle-orm";
 import { requireAcceso } from "@/lib/auth";
 import { tieneAcceso } from "@/lib/permisos";
 import { getContextoSucursal } from "@/lib/sucursal";
-import { stockDeSucursal } from "@/lib/stock";
 import { cajaAbierta, configDeTurno, cajasConAcceso, estadoCaja } from "@/lib/caja";
+import { operaTurno } from "@/lib/caja-sync";
 import { PageHeader } from "@/components/ui";
-import { CajaPOS, type MayoristaPOS } from "@/components/caja-pos";
-import { leerEscalas } from "@/lib/mayorista";
+import { CajaPOS } from "@/components/caja-pos";
 import { EstadoCaja } from "@/components/estado-caja";
 import { CajaOperacionPanel } from "@/components/caja-operacion-panel";
 export default async function CajaPage({ searchParams }: { searchParams: Promise<{ caja?: string }> }) {
@@ -33,14 +32,11 @@ export default async function CajaPage({ searchParams }: { searchParams: Promise
   if (!caja) return <><PageHeader title="Caja" subtitle={sucursal.nombre} /><div className="card p-6">Esta sucursal no tiene cajas operativas. {usuario.rol === "admin" && <Link href="/admin/sucursales" className="underline">Configurarlas en el Panel de sucursal</Link>}</div></>;
   const turno = await cajaAbierta(sucursal.id, db, caja.id);
   const config = turno ? configDeTurno(turno) : null;
-  const esResponsable = !!turno && (turno.responsableUsuario || turno.responsable) === (turno.responsableUsuario ? usuario.usuario : usuario.nombre);
-  const esMayorista = config?.venta === "mayorista";
   // Administración puede cobrar y cerrar en el turno de cualquier responsable.
-  const operando = !!turno && (esResponsable || esAdmin);
-  // Las condiciones mayoristas solo se leen cuando se opera una caja mayorista.
-  const [items, stock, condiciones, estado] = operando ? await Promise.all([db.select().from(productos).where(eq(productos.activo, true)).orderBy(asc(productos.nombre)), stockDeSucursal(sucursal.id), esMayorista ? db.select().from(productoMayorista) : Promise.resolve([]), estadoCaja(turno)]) : [[], new Map<number, number>(), [], null];
-  const mayorista: MayoristaPOS | null = operando && esMayorista ? { minimoCompra: config!.minimoCompra, condiciones: Object.fromEntries(condiciones.map(c => [c.productoId, { escalas: leerEscalas(c.escalas), minimo: c.minimo, unidadesBulto: c.unidadesBulto, soloBulto: c.soloBulto }])) } : null;
-  const catalogo = items.map(p => ({ ...p, stock: stock.get(p.id) ?? 0 }));
+  const operando = !!turno && operaTurno(turno, usuario);
+  const esMayorista = config?.venta === "mayorista";
+  // El catálogo no viaja con la página: lo pide CajaPOS una sola vez por turno.
+  const estado = operando ? await estadoCaja(turno) : null;
   const puedeConfigurar = tieneAcceso(usuario, "cajas_config");
-  return <><div className="relative mb-3"><div className="mb-2 hidden items-center gap-3 xl:flex"><h1 className="text-lg font-bold">Caja</h1><p className="text-sm text-slate-500">{sucursal.nombre}{esMayorista ? " · venta mayorista" : ""}</p>{puedeConfigurar && <Link href={enlaceConfig} className="ml-auto text-sm font-medium text-navy underline">Configurar cajas</Link>}</div><nav aria-label="Cajas de la sucursal" className="flex flex-wrap gap-2">{disponibles.map(c => <Link key={c.id} href={`/admin/caja?caja=${c.id}`} aria-current={c.id === caja.id ? "page" : undefined} className={`rounded-lg border px-4 py-2 text-sm font-semibold ${c.id === caja.id ? "border-emerald-700 bg-emerald-900 text-white" : "border-slate-200 bg-white text-slate-700"}`}>Caja {c.numero}</Link>)}{puedeConfigurar && <Link href={enlaceConfig} className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 xl:hidden">Configurar cajas</Link>}{estado && turno && <EstadoCaja key={turno.id} estado={estado} />}</nav></div><CajaOperacionPanel key={`${caja.id}-${turno?.id ?? "cerrada"}`} cajaId={caja.id} turno={turno ? { id: turno.id, responsable: turno.responsable } : null} titulo={`${sucursal.nombre} · Caja ${caja.numero}`} puedeCerrar={esResponsable || esAdmin} />{operando && <Suspense fallback={<div className="card p-6">Cargando caja…</div>}><CajaPOS productos={catalogo} cajaId={caja.id} mayorista={mayorista} /></Suspense>}</>;
+  return <><div className="relative mb-3"><div className="mb-2 hidden items-center gap-3 xl:flex"><h1 className="text-lg font-bold">Caja</h1><p className="text-sm text-slate-500">{sucursal.nombre}{esMayorista ? " · venta mayorista" : ""}</p>{puedeConfigurar && <Link href={enlaceConfig} className="ml-auto text-sm font-medium text-navy underline">Configurar cajas</Link>}</div><nav aria-label="Cajas de la sucursal" className="flex flex-wrap gap-2">{disponibles.map(c => <Link key={c.id} href={`/admin/caja?caja=${c.id}`} aria-current={c.id === caja.id ? "page" : undefined} className={`rounded-lg border px-4 py-2 text-sm font-semibold ${c.id === caja.id ? "border-emerald-700 bg-emerald-900 text-white" : "border-slate-200 bg-white text-slate-700"}`}>Caja {c.numero}</Link>)}{puedeConfigurar && <Link href={enlaceConfig} className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-semibold text-slate-700 xl:hidden">Configurar cajas</Link>}{estado && turno && <EstadoCaja key={turno.id} turnoId={turno.id} inicial={estado} />}</nav></div><CajaOperacionPanel key={`${caja.id}-${turno?.id ?? "cerrada"}`} cajaId={caja.id} turno={turno ? { id: turno.id, responsable: turno.responsable } : null} titulo={`${sucursal.nombre} · Caja ${caja.numero}`} puedeCerrar={operando} />{operando && <Suspense fallback={<div className="card p-6">Cargando caja…</div>}><CajaPOS key={turno.id} cajaId={caja.id} turnoId={turno.id} minimoCompra={esMayorista ? config!.minimoCompra : null} /></Suspense>}</>;
 }

@@ -7,14 +7,16 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Producto } from "@/db/schema";
 import { cantidadValida, redondearCantidad } from "@/lib/cantidades";
 
-export type Linea = { producto: Producto; cantidad: number };
+/** Lo mínimo que el carrito necesita de un producto. */
+export type ProductoCarrito = Pick<Producto, "id" | "sku" | "nombre" | "categoria" | "precioVenta" | "unidadMedida" | "stock">;
+export type Linea<P extends ProductoCarrito = Producto> = { producto: P; cantidad: number };
 
 // `inicial`: cantidad al agregar un producto nuevo; `paso`: cuánto suma cada
 // agregado posterior. La caja mayorista los usa para mínimos y bultos.
-export type ReglasCantidad = { inicial?: (p: Producto) => number; paso?: (p: Producto) => number };
+export type ReglasCantidad<P> = { inicial?: (p: P) => number; paso?: (p: P) => number };
 
-export function useCarrito(productos: Producto[], permitirSinStock = false, reglas?: ReglasCantidad) {
-  const [carrito, setCarrito] = useState<Linea[]>([]);
+export function useCarrito<P extends ProductoCarrito>(productos: P[], permitirSinStock = false, reglas?: ReglasCantidad<P>) {
+  const [carrito, setCarrito] = useState<Linea<P>[]>([]);
   const reglasRef = useRef(reglas);
   useEffect(() => { reglasRef.current = reglas; }, [reglas]);
   const [error, setError] = useState("");
@@ -32,7 +34,7 @@ export function useCarrito(productos: Producto[], permitirSinStock = false, regl
   const total = carrito.reduce((a, l) => a + l.producto.precioVenta * l.cantidad, 0);
   const unidades = carrito.reduce((a, l) => a + l.cantidad, 0);
 
-  const agregar = useCallback((p: Producto, delta?: number) => {
+  const agregar = useCallback((p: P, delta?: number) => {
     setError("");
     setCarrito((prev) => {
       const existe = prev.find((l) => l.producto.id === p.id);
@@ -50,7 +52,7 @@ export function useCarrito(productos: Producto[], permitirSinStock = false, regl
     });
   }, [permitirSinStock]);
 
-  const cambiarCantidad = useCallback((p: Producto, cantidad: number) => {
+  const cambiarCantidad = useCallback((p: P, cantidad: number) => {
     setError("");
     if (!cantidadValida(cantidad, p.unidadMedida as "unidad" | "kg")) { setError("Ingresá unidades enteras o kilos con hasta tres decimales."); return; }
     if (!permitirSinStock && cantidad > p.stock) { setError(`Sin stock suficiente de "${p.nombre}" (quedan ${p.stock}).`); return; }

@@ -89,11 +89,16 @@ function dice<T>(a: Set<T>, b: Set<T>): number {
   return (2 * comunes) / (a.size + b.size);
 }
 
-function bigramas(s: string): Set<string> {
-  const t = normalizar(s).replace(/ /g, "");
-  const out = new Set<string>();
-  for (let i = 0; i < t.length - 1; i++) out.add(t.slice(i, i + 2));
-  return out;
+/** Un texto preparado para comparar. Se calcula una vez y se reusa. */
+export type Rasgos = { texto: string; palabras: Set<string>; letras: Set<string>; numeros: string[] };
+
+export function rasgos(s: string): Rasgos {
+  const texto = normalizar(s);
+  const lista = texto.split(" ").filter((t) => t && !VACIAS.has(t));
+  const junto = texto.replace(/ /g, "");
+  const letras = new Set<string>();
+  for (let i = 0; i < junto.length - 1; i++) letras.add(junto.slice(i, i + 2));
+  return { texto, palabras: new Set(lista), letras, numeros: lista.filter((t) => /\d/.test(t)) };
 }
 
 /**
@@ -107,18 +112,17 @@ function bigramas(s: string): Set<string> {
  *     probablemente sea otra presentación del mismo artículo → penaliza.
  */
 export function similitud(a: string, b: string): number {
-  const ta = tokens(a);
-  const tb = tokens(b);
-  if (ta.length === 0 || tb.length === 0) return 0;
+  return similitudRasgos(rasgos(a), rasgos(b));
+}
 
-  const porPalabras = dice(new Set(ta), new Set(tb));
-  const porLetras = dice(bigramas(a), bigramas(b));
-  let score = 0.6 * porPalabras + 0.4 * porLetras;
+/** Igual que `similitud`, con los textos ya preparados. */
+export function similitudRasgos(a: Rasgos, b: Rasgos): number {
+  if (a.palabras.size === 0 || b.palabras.size === 0) return 0;
 
-  const na = normalizar(a);
-  const nb = normalizar(b);
-  const corto = na.length <= nb.length ? na : nb;
-  const largo = na.length <= nb.length ? nb : na;
+  let score = 0.6 * dice(a.palabras, b.palabras) + 0.4 * dice(a.letras, b.letras);
+
+  const corto = a.texto.length <= b.texto.length ? a.texto : b.texto;
+  const largo = a.texto.length <= b.texto.length ? b.texto : a.texto;
   if (corto.length >= 4 && largo.includes(corto)) {
     // Que un nombre contenga al otro solo vale como certeza si el contenido es
     // la mayor parte del otro. "Taza" está dentro de "Taza cerámica artesanal",
@@ -127,9 +131,7 @@ export function similitud(a: string, b: string): number {
     score = Math.max(score, corto.length >= 6 && proporcion >= 0.5 ? 0.85 : 0.55);
   }
 
-  const numsA = ta.filter((t) => /\d/.test(t));
-  const numsB = tb.filter((t) => /\d/.test(t));
-  if (numsA.length > 0 && numsB.length > 0 && !numsA.some((n) => numsB.includes(n))) {
+  if (a.numeros.length > 0 && b.numeros.length > 0 && !a.numeros.some((n) => b.numeros.includes(n))) {
     score *= 0.75;
   }
 

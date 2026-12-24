@@ -2,6 +2,7 @@
 import { useState } from "react";
 import { ChevronDown, Lock, Receipt, TrendingUp, Wallet, X, type LucideIcon } from "lucide-react";
 import type { EstadoCaja as Estado } from "@/lib/caja";
+import { useDatosCaja } from "@/store/caja";
 import { money, moneyPreciso } from "@/lib/format";
 import { ETIQUETA_MEDIO, type MedioPago } from "@/lib/medios-pago";
 
@@ -16,7 +17,9 @@ const colorMedio = (medio: string) => COLOR_MEDIO[medio] ?? "bg-slate-400";
 // sin fondo bloqueante: se puede seguir vendiendo con el panel abierto.
 // Sobresale 2px y usa el mismo radio que los botones de caja para taparlos sin que asomen las esquinas.
 // Las animaciones (globals.css) se repiten solo cuando cambia el dato, por las `key`.
-export function EstadoCaja({ estado }: { estado: Estado }) {
+export function EstadoCaja({ turnoId, inicial }: { turnoId: number; inicial: Estado }) {
+  // La caja lo mantiene al día con cada venta; `inicial` es el del primer render.
+  const estado = useDatosCaja(s => s.datos?.turnoId === turnoId ? s.datos.estado : null) ?? inicial;
   const [abierto, setAbierto] = useState(false);
   const ingreso = Math.round((estado.fondoActual - estado.fondoInicial) * 100) / 100;
   return <>

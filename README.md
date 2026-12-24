@@ -16,7 +16,7 @@ IA integrada: descripciones de productos, publicaciones para redes y consultas r
 
 ### Demo local completa
 
-Con Node.js 22 y pnpm 10 instalados, creá `.env.local` en la raíz:
+Con Node.js 22 y pnpm 10 u 11 instalados, creá `.env.local` en la raíz:
 
 ```dotenv
 TURSO_DATABASE_URL=file:gestoria-local.db

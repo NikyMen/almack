@@ -1,6 +1,8 @@
 "use server";
 import { leerReglasStock, precioDesdeCosto } from "@/lib/reglas-stock";
-import { venderEnCaja } from "@/lib/caja";
+import { cajaAbierta, venderEnCaja } from "@/lib/caja";
+import { cambiosCaja, operaTurno } from "@/lib/caja-sync";
+import type { CambiosCaja } from "@/lib/caja-catalogo";
 
 import { db, cajas, productos, clientes, compras, ventas, ventaItems, tiendaProductoMeta, sucursales, stockSucursal, stockTransito, stockMovimientos, cajaTurnos } from "@/db";
 import { eq, and, sql, inArray } from "drizzle-orm";
@@ -368,12 +370,14 @@ export async function crearCliente(formData: FormData) {
 type ItemCaja = { productoId: number; cantidad: number };
 
 // Cierra un pedido de caja: registra la venta + ítems y descuenta stock.
-// Devuelve el id y total para mostrar el ticket sin recargar.
+// Devuelve el ticket y, para la caja, lo que cambió desde la `version` que ya
+// tiene. No revalida rutas: eso volvía a armar la página entera en cada venta;
+// las demás pantallas se enteran por ActualizacionEnVivo.
 // `opts` lo usa el alta manual desde Ventas (cliente y canal); la Caja no lo pasa.
 export async function cobrarVenta(
   items: ItemCaja[],
   medioPago: MedioPago = "efectivo",
-  opts?: { clienteId?: number | null; canal?: string; permitirSinStock?: boolean; efectivoRecibido?: number; ajustePrecio?: import("@/lib/caja").AjustePrecio; cajaId?: number }
+  opts?: { clienteId?: number | null; canal?: string; permitirSinStock?: boolean; efectivoRecibido?: number; ajustePrecio?: import("@/lib/caja").AjustePrecio; cajaId?: number; version?: number }
 ) {
   const usuario = await requireAcceso(opts && ("clienteId" in opts || "canal" in opts) ? "ventas" : "caja");
   if (opts?.ajustePrecio) await requireAcceso("caja");
@@ -381,8 +385,15 @@ export async function cobrarVenta(
   if (!sucursalId) return { ok: false as const, error: "Creá una sucursal antes de cobrar." };
   try {
     const resultado = await venderEnCaja(sucursalId, usuario.nombre, items, medioPago, { ...opts, usuario: usuario.usuario, usuarioId: usuario.rol === "admin" ? undefined : usuario.id, administrador: usuario.rol === "admin" && opts?.cajaId !== undefined });
-    for (const ruta of ["/admin/caja", "/admin/ventas", "/admin/stock", "/admin/ventas/promociones", "/admin", "/tienda", "/tienda/productos"]) revalidatePath(ruta);
-    return { ok: true as const, ...resultado, efectivoAntes: usuario.rol === "admin" ? resultado.efectivoAntes : null, efectivoDespues: usuario.rol === "admin" ? resultado.efectivoDespues : null };
+    let caja: CambiosCaja | null = null;
+    if (opts?.cajaId !== undefined && Number.isSafeInteger(opts.version)) {
+      // La venta ya está guardada: si esto falla, la caja se pone al día sola.
+      try {
+        const turno = await cajaAbierta(sucursalId, undefined, opts.cajaId);
+        if (turno && operaTurno(turno, usuario)) caja = await cambiosCaja(turno, opts.version!);
+      } catch (e) { console.error("No se pudieron leer los cambios de la caja", e); }
+    }
+    return { ok: true as const, caja, ...resultado, efectivoAntes: usuario.rol === "admin" ? resultado.efectivoAntes : null, efectivoDespues: usuario.rol === "admin" ? resultado.efectivoDespues : null };
   } catch (e) {
     return { ok: false as const, error: e instanceof Error ? e.message : "No se pudo cobrar la venta." };
   }

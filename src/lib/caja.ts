@@ -1,5 +1,5 @@
 import { db, cajas, cajaTurnos, cajaMovimientos, cajaTraspasos, ventas, ventaItems, ventaDevoluciones, productos, stockSucursal, promociones, cambiosPrecio, cajaPerfiles, cajaAccesos, productoMayorista } from "@/db";
-import { cotizarPromocion } from "@/lib/promociones";
+import { elegirPromocion } from "@/lib/promocion-calculo";
 import { and, eq, or, sql, desc, asc, inArray } from "drizzle-orm";
 import { leerConfigCaja, type ConfigCaja } from "./caja-config";
 import { cantidadValida, redondearCantidad } from "@/lib/cantidades";
@@ -198,8 +198,8 @@ export async function venderEnCaja(sucursalId: number, cajero: string, items: { 
     await tx.update(productos).set({ stock: sql`(select coalesce(sum(ss.cantidad),0) from stock_sucursal ss where ss.producto_id = productos.id)` }).where(inArray(productos.id, ids));
     total = redondear(total);
     // Las promociones son minoristas: la caja mayorista ya cobra con sus escalas.
-    const activas = mayorista ? [] : await tx.select().from(promociones).where(eq(promociones.activa, true));
-    const mejor = activas.map(p => cotizarPromocion(p, lineas.map(l => ({ productoId: l.productoId, cantidad: l.cantidad, precio: l.precioUnit })))).filter((q): q is NonNullable<typeof q> => q !== null).sort((a, b) => b.discount - a.discount)[0];
+    const activas = mayorista ? [] : await tx.select().from(promociones).where(eq(promociones.activa, true)).orderBy(promociones.id);
+    const mejor = elegirPromocion(activas, lineas.map(l => ({ productoId: l.productoId, cantidad: l.cantidad, precio: l.precioUnit })))?.quote;
     if (mejor?.discount) total = mejor.total;
     const totalAnterior = total;
     let detalleCambio: string | null = null;

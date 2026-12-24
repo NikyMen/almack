@@ -13,11 +13,17 @@ export async function GET(request: Request) {
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
       try {
+        let anterior = -1;
         // La versión vive en la base compartida: funciona entre instancias.
         for (let i = 0; i < 25 && !request.signal.aborted; i++) {
           const { rows } = await client.execute("SELECT version FROM app_revision WHERE id = 1");
           const version = Number(rows[0]?.version ?? 0);
-          controller.enqueue(encoder.encode(`event: version\ndata: ${version}\n\n`));
+          if (version !== anterior) {
+            // Con el detalle por tabla cada pantalla decide si le toca refrescarse.
+            const tablas = (await client.execute("SELECT tabla, version FROM revision_tablas")).rows;
+            controller.enqueue(encoder.encode(`event: revision\ndata: ${JSON.stringify(Object.fromEntries(tablas.map(t => [String(t.tabla), Number(t.version)])))}\n\n`));
+            anterior = version;
+          } else controller.enqueue(encoder.encode(": sin cambios\n\n"));
           await wait(2000);
         }
       } catch {

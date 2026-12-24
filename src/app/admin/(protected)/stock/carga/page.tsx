@@ -1,11 +1,13 @@
 import { tieneAcceso } from "@/lib/permisos";
 import Link from "next/link";
+import { after } from "next/server";
 import { db, compras, compraLineas, compraItems } from "@/db";
 import { desc, eq, and, sql, count } from "drizzle-orm";
 import { requireCargaStock } from "@/lib/auth";
 import { getContextoSucursal } from "@/lib/sucursal";
 import { PageHeader } from "@/components/ui";
 import { CargaStock } from "@/components/carga-stock";
+import { catalogoIndexado } from "@/lib/catalogo-memoria";
 
 // Gemini, el respaldo de visión y DeepSeek pueden responder en serie.
 export const maxDuration = 180;
@@ -13,6 +15,8 @@ export const maxDuration = 180;
 export default async function CargaStockPage({ searchParams }: { searchParams: Promise<{ paginaBorradores?: string; paginaCargas?: string }> }) {
   const usuario = await requireCargaStock();
   const params = await searchParams;
+  // Se va preparando el buscador mientras se abre la pantalla, sin esperarlo.
+  after(() => catalogoIndexado().then(() => undefined, () => undefined));
   const { lista, activaId } = await getContextoSucursal();
   const filtroBorradores = and(
     activaId ? eq(compras.sucursalId, activaId) : undefined,

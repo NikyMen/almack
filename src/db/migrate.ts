@@ -3,6 +3,7 @@ import { cajaDDL } from "./caja-ddl";
 import { CONFIG_POR_DEFECTO } from "../lib/caja-config";
 import { randomBytes, scryptSync } from "node:crypto";
 import { client, db } from "./index";
+import { instalarRevision } from "./revision-ddl";
 import { guardarRespaldoStock } from "../lib/respaldos-stock";
 
 // Hash de contraseña (scrypt nativo, sin dependencias). Mismo formato salt:hash
@@ -70,7 +71,6 @@ const statements = [
   )`,
   ...cajaDDL,
   ...stockDDL,
-  `CREATE TABLE IF NOT EXISTS app_revision (id INTEGER PRIMARY KEY CHECK(id = 1), version INTEGER NOT NULL DEFAULT 0)`,
   `CREATE TABLE IF NOT EXISTS diferencias_precios (
     id INTEGER PRIMARY KEY AUTOINCREMENT, compra_id INTEGER NOT NULL,
     producto_id INTEGER NOT NULL, sucursal_id INTEGER,
@@ -455,6 +455,10 @@ const indices = [
   `CREATE INDEX IF NOT EXISTS idx_ia_conv_usuario ON ia_conversaciones(usuario_id)`,
   `CREATE INDEX IF NOT EXISTS idx_compra_hist_compra ON compra_historial(compra_id)`,
   `CREATE INDEX IF NOT EXISTS idx_compra_lineas_compra ON compra_lineas(compra_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_compra_items_compra ON compra_items(compra_id)`,
+  `CREATE INDEX IF NOT EXISTS idx_compra_items_producto ON compra_items(producto_id, id)`,
+  `CREATE INDEX IF NOT EXISTS idx_productos_sku ON productos(sku)`,
+  `CREATE INDEX IF NOT EXISTS idx_wa_mensajes_contacto ON wa_mensajes(contacto_id, timestamp, id)`,
   `CREATE INDEX IF NOT EXISTS idx_tienda_pedidos_estado ON tienda_pedidos(estado_entrega)`,
   `CREATE INDEX IF NOT EXISTS idx_tienda_meta_oferta ON tienda_producto_meta(oferta_del_dia)`,
   // Un producto tiene una sola fila por sucursal: el UNIQUE es lo que hace
@@ -533,15 +537,7 @@ async function migrate() {
     await client.execute(sql);
   }
 
-  await client.execute("INSERT OR IGNORE INTO app_revision (id, version) VALUES (1, 0)");
-  const { rows: tablas } = await client.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT IN ('app_revision', 'caja_intentos', 'caja_seguridad')");
-  const tablasEnVivo = tablas.map(row => String(row.name));
-  for (const tabla of tablasEnVivo) {
-    const nombreSeguro = tabla.replaceAll('"', '""');
-    for (const operacion of ["INSERT", "UPDATE", "DELETE"]) {
-      await client.execute(`CREATE TRIGGER IF NOT EXISTS "rev_${nombreSeguro}_${operacion.toLowerCase()}" AFTER ${operacion} ON "${nombreSeguro}" BEGIN UPDATE app_revision SET version = version + 1 WHERE id = 1; END`);
-    }
-  }
+  await instalarRevision(client);
 
   // Estados viejos de compras → nuevo flujo de control
   await client.execute("UPDATE compras SET estado = 'pedido' WHERE estado = 'pendiente'");

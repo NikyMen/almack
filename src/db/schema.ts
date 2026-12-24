@@ -6,6 +6,12 @@ import { sql } from "drizzle-orm";
 
 const now = sql`(strftime('%s','now'))`;
 
+// Registro de cambios que escriben los triggers (ver revision-ddl.ts).
+export const revisionProductos = sqliteTable("revision_productos", {
+  productoId: integer("producto_id").primaryKey(),
+  version: integer("version").notNull(),
+});
+
 export const stockRespaldos = sqliteTable("stock_respaldos", {
   id: integer("id").primaryKey({ autoIncrement: true }),
   motivo: text("motivo").notNull(),
@@ -575,6 +581,7 @@ export type StockTransito = typeof stockTransito.$inferSelect;
 export type StockMovimiento = typeof stockMovimientos.$inferSelect;
 export type StockMovimientoItem = typeof stockMovimientoItems.$inferSelect;
 export type Gasto = typeof gastos.$inferSelect;
+export type Promocion = typeof promociones.$inferSelect;
 export type Producto = typeof productos.$inferSelect;
 export type TiendaProductoMeta = typeof tiendaProductoMeta.$inferSelect;
 export type ProductoMayorista = typeof productoMayorista.$inferSelect;
