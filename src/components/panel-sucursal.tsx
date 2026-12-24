@@ -24,7 +24,7 @@ function ConfigCajasLocal({ localId, config }: { localId: number; config: Config
   return <div className="space-y-6 p-5">
     {propias.length === 0 ? <p className="text-sm text-slate-500">Este local no tiene cajas. Definí cuántas en la pestaña Local.</p> : <CajasConfiguracion cajas={propias} perfiles={config.perfiles} miembros={config.miembros} />}
     <div className="border-t border-slate-100 pt-5"><PerfilesCaja perfiles={config.perfiles} /></div>
-    <div className="flex flex-wrap gap-3 text-sm"><Link href="/admin/caja/historial" className="font-medium text-navy underline">Historial de caja ↗</Link></div>
+    <div className="flex flex-wrap gap-3 text-sm"><Link href={`/admin/ventas/cajas?sucursal=${localId}`} className="font-medium text-navy underline">Control de cajas ↗</Link></div>
   </div>;
 }
 

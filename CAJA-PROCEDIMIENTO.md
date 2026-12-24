@@ -30,6 +30,6 @@ Se cierra con ese monto, coincida o no.
 
 ## Administración
 
-- **Ventas → Historial de apertura y cierre de caja**: quién abrió y cerró cada turno, con fecha, hora, conteos y ventas por medio de pago.
+- **Ventas → Cajas**: cómo está cada caja ahora y su historial por sesión, por día y por mes: lo que había antes de abrir, apertura, ventas por medio de pago, cierre y diferencia con lo esperado.
 - **Panel de sucursal → (local) → Cajas**: miembros con acceso a cada caja y tipo de venta (minorista o mayorista, con compra mínima).
 - Una caja mayorista cobra con las escalas, mínimos y bultos cargados en **Stock → (producto) → Condiciones mayoristas**.

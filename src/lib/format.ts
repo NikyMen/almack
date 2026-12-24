@@ -1,19 +1,15 @@
+// Crear un formateador es caro: se reutilizan.
+const pesos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 0 });
+const pesosPrecisos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", maximumFractionDigits: 2 });
+
 export function money(n: number): string {
-  return new Intl.NumberFormat("es-AR", {
-    style: "currency",
-    currency: "ARS",
-    maximumFractionDigits: 0,
-  }).format(n || 0);
+  return pesos.format(n || 0);
 }
 
 export const formatARS = money;
 
 export function moneyPreciso(n: number): string {
-  return new Intl.NumberFormat("es-AR", {
-    style: "currency",
-    currency: "ARS",
-    maximumFractionDigits: 2,
-  }).format(n || 0);
+  return pesosPrecisos.format(n || 0);
 }
 
 export function fecha(d: Date | number | null | undefined): string {

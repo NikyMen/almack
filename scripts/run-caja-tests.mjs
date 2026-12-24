@@ -2,7 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync, unlinkSync } from 'node:fs';
 let estado = 0;
-for (const prueba of ['test-caja-flow', 'test-caja-sync']) {
+for (const prueba of ['test-caja-flow', 'test-caja-sync', 'test-control-cajas']) {
   const file = `caja-test-${randomUUID()}.db`;
   const env = { ...process.env, TURSO_DATABASE_URL: `file:${file}` };
   delete env.TURSO_AUTH_TOKEN;

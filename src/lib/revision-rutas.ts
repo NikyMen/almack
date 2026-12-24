@@ -6,7 +6,6 @@ const RUTAS: Record<string, string[]> = {
   "/admin": ["ventas", "compras", "gastos", "clientes", "facturas", "productos", "stock_sucursal", "stock_reglas"],
   // El catálogo, las promociones y el estado de caja se sincronizan aparte (ver TABLAS_CAJA).
   "/admin/caja": ["cajas", "caja_turnos", "caja_accesos"],
-  "/admin/caja/historial": ["cajas", "caja_turnos", "ventas"],
   "/admin/caja/configuracion": ["cajas", "caja_perfiles", "caja_accesos", "caja_turnos"],
   "/admin/stock": ["productos", "stock_*", "tienda_producto_meta"],
   "/admin/stock/carga": ["compras", "compra_*", "proveedores", "proveedor_formatos"],
@@ -17,6 +16,7 @@ const RUTAS: Record<string, string[]> = {
   "/admin/compras/diferencias-precios": ["diferencias_precios"],
   "/admin/compras/proveedores": ["proveedores", "proveedor_*", "compras"],
   "/admin/ventas": ["ventas", "venta_*", "clientes", "cambios_precio"],
+  "/admin/ventas/cajas": ["cajas", "caja_turnos", "caja_movimientos", "ventas"],
   "/admin/ventas/metricas": ["ventas", "venta_*", "productos", "cajas", "caja_turnos"],
   "/admin/ventas/promociones": ["promociones", "productos"],
   "/admin/clientes": ["clientes", "ventas"],
